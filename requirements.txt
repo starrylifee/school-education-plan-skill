@@ -1,4 +1,5 @@
 lxml
 openpyxl
-PyMuPDF
+PyMuPDF>=1.24.3
+Pillow
 pywin32; sys_platform == "win32"
