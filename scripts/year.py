@@ -12,12 +12,13 @@
   2029       그 연도로 바꾼다(두 자리로 적힌 곳은 두 자리로 바뀐다)
 """
 import argparse
+import calendar
 from collections import Counter, defaultdict
 import hashlib
 from pathlib import Path
 import re
 
-from hwpx import P, Book, Colors, Problem, cell_text, cli, load_json, new_path, passages, rewrite, save_json
+from hwpx import P, Book, Colors, Problem, cell_text, cli, load_json, new_path, passages, rewrite, save_json, text
 
 GAP = r'[^\S\r\n]?'
 # more는 연도인지 뚜렷하지 않은 꼴이다. 11.23-2027.2.26., 1.2026학년도, 27.2.13., 26년 3월. 늘 '정하기'로 넘긴다.
@@ -75,7 +76,7 @@ def years(book):
     n = 0
     for sec in sorted(book.sections):
         for i, p in enumerate(book.tops(sec)):
-            for part in [*passages(p), *(q for h in p.iter(P+'header', P+'footer') for q in passages(h, hidden=True))]:          # 쪽마다 찍히는 머리말과 꼬리말도
+            for part in [*passages(p), *(q for h in p.iter(P+'header', P+'footer', P+'footNote', P+'endNote') for q in passages(h, hidden=True))]:          # 쪽마다 찍히는 머리말과 꼬리말, 각주도
                 for m in YEAR.finditer(part.text):
                     yield n, f'{sec}/{i}', part, m
                     n += 1
@@ -198,6 +199,8 @@ def apply(a):
                 pos += len(s)
     book.save(out)
     print(f"{sum(len(v) for v in todo.values())}곳을 바꿔 {out.name}에 저장했습니다. 다음은 hwp.py check로 확인합니다.")
+    if late := sorted({plan[n]['위치'] for n, _, part, _ in years(book) if part.para in {q.para for q in todo} for m in re.finditer(r'(20\d\d)\s?[.년]\s?0?2\s?[.월]\s?28(?!\d)', text(part.para)) if calendar.isleap(int(m[1]))}):
+        print(f"윤년이라 2월의 말일이 29일입니다. '2. 28.'로 적힌 {len(late)}곳({', '.join(late[:12])})이 말일을 적은 것인지 보세요. 기간의 끝이면 proof.py가 29일로 고칩니다.")
 
 
 def main(argv=None):

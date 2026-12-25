@@ -1593,18 +1593,18 @@ def test_a_year_is_carried_over_hard_blanks_and_line_breaks(tmp_path):
 
 
 def test_found_errors_are_replaced_when_run_again(tmp_path, capsys):
-    rows = [['행사', '일시'], ['학부모 상담', '10.19.(월)'], ['구름 관찰', '9.15.(화)'], ['달빛 산책', '4.20.(월)'], ['숲길 걷기', '9.14.(월)']]
+    rows = [['행사', '일시'], ['학부모 상담', '10.19.(월)'], ['구름 관찰', '9.22.(화)'], ['달빛 산책', '4.20.(월)'], ['숲길 걷기', '9.14.(월)']]
     src, plan = write(tmp_path/'a.hwpx', [[first(), table(rows)]]), tmp_path/'표.json'
     own = {'작업': '참고', '바꿀': '별빛 버스를 신청할 수 있다.', '왜': '지원'}                         # 위치가 없는 줄이 있어도 된다
     dump(plan, {'부서': [], '사업': [], '정할것': [], '고침': [own]})
     proof.main([str(src), '--year', '2027', '--add', str(plan)])
     t = json.loads(plan.read_text(encoding='utf-8'))
-    assert [r['바꿀'] for r in t['고침'][1:]] == ['10.18.(월)', '9.14.(화)', '4.19.(월)', '9.13.(월)']
+    assert [r['바꿀'] for r in t['고침'][1:]] == ['10.18.(월)', '9.21.(화)', '4.19.(월)', '9.13.(월)']
     for r in t['고침'][1:]:
         r['확인'] = '승인'
     t['고침'][4]['바꿀'] = '9.20.(월)'                                                          # 선생님이 엑셀에서 고친 날짜
     dump(plan, t)
-    off = dump(tmp_path/'off.json', ['2027-10-18', ['2027-09-13', '2027-09-16']])
+    off = dump(tmp_path/'off.json', ['2027-10-18', '2027-09-21', ['2027-09-13', '2027-09-16']])
     for _ in range(2):              # 몇 번을 돌려도 같다
         proof.main([str(src), '--year', '2027', '--off', str(off), '--add', str(plan)])
         t = json.loads(plan.read_text(encoding='utf-8'))
@@ -2250,8 +2250,8 @@ def test_a_day_moved_off_a_holiday_keeps_its_date():
     off = lambda day: (day.month, day.day) == (10, 4)          # noqa: E731
     assert next(iter(proof.dates(FakeBook(line), 2027, off, None)))[3] in '10. 5.(화)~10. 8.(금)'
     assert next(iter(proof.dates(FakeBook(line), 2027, proof.known_holiday, None)))[3] in '10. 5.(화)~10. 8.(금)'          # 개천절이 일요일이라 4일이 대체공휴일이다
-    assert [d for d in (dt.date(2027, 1, 1)+dt.timedelta(k) for k in range(365)) if proof.known_holiday(d) and (d.month, d.day) not in proof.SOLAR] == [
-        dt.date(2027, 7, 19), dt.date(2027, 8, 16), dt.date(2027, 10, 4), dt.date(2027, 10, 11), dt.date(2027, 12, 27)]
+    assert [d for d in (dt.date(2027, 1, 1)+dt.timedelta(k) for k in range(365)) if proof.known_holiday(d) and (d.month, d.day) not in proof.SOLAR and d not in proof.LUNAR] == [
+        dt.date(2027, 5, 3), dt.date(2027, 7, 19), dt.date(2027, 8, 16), dt.date(2027, 10, 4), dt.date(2027, 10, 11), dt.date(2027, 12, 27)]
     assert next(iter(proof.dates(FakeBook('3. 9.(월)~2028. 2. 4.(금)'), 2027, off, None)))[5]          # 한 해 내내 하는 일이면 묻는다
 
 
@@ -2305,8 +2305,8 @@ def test_names_replaced_everywhere_are_told_where_they_changed(school, tmp_path)
     assert told == {'하늘부': [('이름 바꿈', '별빛 보기')], '숲부': [('이름 바꿈 1곳', '숲길 산책'), ('이름 바꿈 2곳', '큰키나무')], split.REST: [('이름 바꿈 1곳', '별빛 보기'), ('이름 바꿈 1곳', '숲길 산책')]}
     assert not dept_rows(tmp_path, split.REST, '확인할 것') and not dept_rows(tmp_path, split.REST, '참고할 지원')
 @pytest.mark.parametrize('line, want', [
-    ('과학의 달 4. 1.(수)~4. 30.(목)', '4. 1.(목)~4. 30.(금)'), ('4월 1일(수)부터 30일(목)까지', '4월 1일(목)부터 30일(금)'), ('2. 1.(월)~2. 28.(일)', '2. 1.(화)~2. 28.(월)'),
-    ('운영 기간 2027. 3. 1.(일) ~ 2028. 2. 28.(일)', '2027. 3. 1.(월) ~ 2028. 2. 28.(월)'), ('운영 기간 2027. 3. 3.(화) ~ 2028. 2. 28.(일)', '2027. 3. 2.(화) ~ 2028. 2. 28.(월)'),
+    ('과학의 달 4. 1.(수)~4. 30.(목)', '4. 1.(목)~4. 30.(금)'), ('4월 1일(수)부터 30일(목)까지', '4월 1일(목)부터 30일(금)'), ('2. 1.(월)~2. 28.(일)', '2. 1.(화)~2. 29.(화)'),
+    ('운영 기간 2027. 3. 1.(일) ~ 2028. 2. 28.(일)', '2027. 3. 1.(월) ~ 2028. 2. 29.(화)'), ('운영 기간 2027. 3. 3.(화) ~ 2028. 2. 28.(일)', '2027. 3. 2.(화) ~ 2028. 2. 29.(화)'),
     ('상담 4. 20.(월)~4. 30.(목)', '4. 19.(월)~4. 29.(목)')])         # 한쪽만 말일이면 요일을 보고 잡은 기간이다
 def test_a_whole_month_or_school_year_keeps_its_dates(line, want):
     """연도를 올리면 '4. 1.(수)~4. 30.(목)'은 양쪽 요일이 다 틀린다. 날짜를 옮기면 3. 31.~4. 29.가 된다."""
@@ -2316,7 +2316,7 @@ def test_a_whole_month_or_school_year_keeps_its_dates(line, want):
 
 @pytest.mark.parametrize('line, want', [
     ('기간 2027. 3. ~ 2028. 2. (발표회 11. 4.(수))', ['11. 3.(수)']), ('운영 2027. 3. 2.(화)~2028. 2. 25.(금), 신입생은 4월 8일(수)부터', ['4월 7일(수)']),
-    ('운영 2027. 3. 2. ~ 2028. 2. 28., 상담주간 9. 6. ~ 9. 10.', []), ('졸업식 2028. 1. 7.(금), 입학식 3. 2.(목)', []), ('2028. 2. 1.(월)~3. 31.(목)', ['2028. 2. 1.(화)~3. 31.(금)'])])
+    ('운영 2027. 3. 2. ~ 2028. 2. 28., 상담주간 9. 6. ~ 9. 10.', ['2027. 3. 2. ~ 2028. 2. 29.']), ('졸업식 2028. 1. 7.(금), 입학식 3. 2.(목)', []), ('2028. 2. 1.(월)~3. 31.(목)', ['2028. 2. 1.(화)~3. 31.(금)'])])
 def test_a_year_at_the_end_of_the_school_year_is_not_carried_further(line, want):
     """학년도 끝의 '2028. 2.' 뒤에 적은 11월은 2027년이다. 요일이 이듬해와 맞거나 그 기간의 끝이면 이듬해다."""
     assert [new for _, new in looked(FakeBook(line))] == want
@@ -2595,6 +2595,7 @@ def test_changes_outside_the_answer_cells_are_told(school, plan_pdf, tmp_path, c
              정할것=[{'물음': '몇 명인가요?', '추천': '스무 명', '부서': ''}, {'물음': '어디로 가나요?', '추천': '숲', '부서': '', '답': '운동장'}])
     src = dump(tmp_path/'사업표.json', t)
     sheet.main([str(src), '--ok', '고침1-2'])
+    sheet.main([str(src), '--sure', '정할것2'])          # '운동장'은 읽고 맞춰 두었다
     book = workbook_of(src, school, plan_pdf)
     wb = load_workbook(book)
     ws = wb['3 고칠 문장']

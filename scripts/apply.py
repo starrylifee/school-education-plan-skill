@@ -16,7 +16,7 @@
   지우기     위치 범위. 칸 주소면 칸의 글을 비운다
   옮기기     위치 범위를 '뒤에' 문단 다음으로
   베끼기     위치 범위를 '뒤에' 문단 다음에 한 벌 더. 앞장의 특색사업을 어느 사업의 마지막 문단 뒤에 넣으면, 그 사업이 옮겨 가도 넣은 부서에 남는다.
-             '사업'은 비워 둔다. 받는 부서의 번호로 바꿀 제목은 '바꿀'에 '12. | 특수학급 운영 | 담당 확인'처럼 적는다(맨 앞 문단부터 한 줄씩. 그대로 둘 문단의 줄은 비운다)
+             '사업'은 비워 둔다. 받는 부서의 번호로 바꿀 제목은 '바꿀'에 '12. | 특수학급 운영 | 담당 확인'처럼 적는다(맨 앞 문단부터 한 줄씩. 그대로 둘 문단의 줄은 비우고, 범위 안의 빈 문단은 세지 않는다)
   메모       위치에서 '지금' 글에 바꿀 글을 한글 메모로. 부서만 아는 것을 물을 때 쓴다. '지금'에는 고치기 전 글을 적는다. 함께 고친 글이면 고친 글에 달린다.
              새 사업의 글에 달려면 위치에 새 사업의 번호를, '지금'에 새로 쓴 글을 적는다
   참고       본문은 두고 부서 엑셀에만 알린다. 신청하면 쓸 수 있는 지원, 자료 안내. 위치는 비운다
@@ -46,7 +46,7 @@ import re
 
 from lxml import etree as ET
 
-from hwpx import (DOTS, H, MARKS, NOTE_PAGE, P, Book, Colors, Memos, Problem, address, alike, blank, cell_text, cells_of, char_heights, cli,
+from hwpx import (DOTS, H, MARKS, NOTE_PAGE, P, Book, Colors, Memos, Passage, Problem, address, alike, blank, cell_text, cells_of, char_heights, cli,
                   covers, crowding, drop_lines, drop_memos, find_all, find_note, find_once, flat, folded, in_charge, in_number, in_para, joined, load_json, load_table,
                   loosen_near, make_paragraph, named, new_path, nodes_at, outer_tables, own_text, passages, people, readable, rename, resolve, room_in,
                   rewrite, save_json, set_cell, silent, skipped, spans, spelled, spots, squeeze, strips, text, text_width, trace, unmark, where_is, widest, plain_code)
@@ -55,7 +55,7 @@ from numbering import counted, renumber
 
 APPROVED = {'승인', '반영', 'O', 'o', '○', '예'}
 FRONT = 7           # 부서의 표지와 이름이 있는, 부서 첫머리의 문단 수
-LABEL = re.compile(r'[가-힣·/]+?(?:부|실|팀|센터)(?=장?(?![가-힣]))')        # 부서 이름처럼 생긴 말. 뒤에 '장'이 붙기도 한다
+LABEL = re.compile(r'[가-힣][가-힣·/]*?(?:부|실|팀|센터)(?=장?(?![가-힣]))')        # 부서 이름처럼 생긴 말. 뒤에 '장'이 붙기도 한다. '숲부/하늘부'는 이름 둘이다
 ASIDE = re.compile(r'장?\s*(?:$|[\n()\[\]〔〕【】])')         # 제목에서 부서를 적는 자리(칸이나 줄의 끝, 담당 앞)에 있을 때 그 뒤에 오는 것
 
 
@@ -96,6 +96,7 @@ class Editor:
         self.anchors = {}   # 바꾸기, 칸, 메모(id) -> 고치기 전에 찾아 둔 글(문단, 칸, 문단의 글, 시작, 끝). 칸을 통째로 고치는 것이면 문단은 None이고 칸의 글이다
         self.edits = {}     # 문단 -> '바꾸기'로 고친 곳들(처음 글에서의 시작, 끝, 늘어난 길이)
         self.pulled = set()        # 적은 주소보다 앞에 붙일 넣기(id)
+        self.drawn = {}     # 적은 자리보다 앞에 당겨 붙인 글 -> 적은 자리의 문단. 어느 문단에 붙을지는 도구가 골랐다
         self.renames, self.replaced = {}, {}       # 모두 바꾸기(id) -> 바꿀 이름, 한 번에 바꾼 결과
         self.log = []
         self.first = {root[0] for root in book.sections.values()}
@@ -128,10 +129,10 @@ class Editor:
         self.laid = {}      # 구역 -> (한 쪽의 높이, 문단마다 줄이 놓인 자리). 고치기 전의 것
         self.grown = {}     # 고칠 표 -> [고치기 전의 높이, 그때 그 쪽에 남아 있던 자리]
         self.fills = {f.get('id'): next((b.get('faceColor') for b in f.iter() if b.tag.endswith('}winBrush')), '') for f in book.head.iter(H+'borderFill')}          # 칸의 바탕색
-        fronts = [p for d in table.get('부서', []) if d.get('범위') for p in self.block(d['범위'])[:FRONT]]
-        self.said = {p: saying(p) for p in dict.fromkeys([*self.groups, *self.leads, *fronts])}       # 부서 이름이 적힌 표지와 제목의 고치기 전 글
         names = [*(d['이름'] for d in table.get('부서', [])), *(x.get(k) or '' for x in table.get('사업', []) for k in ('부서', '새부서'))]
         self.depts = {squeeze(n)[0] for n in names}-{''}
+        fronts = [p for d in table.get('부서', []) if d.get('범위') for p in self.block(d['범위'])[:FRONT]]
+        self.said = {p: saying(p, self.depts) for p in dict.fromkeys([*self.groups, *self.leads, *fronts])}       # 부서 이름이 적힌 표지와 제목의 고치기 전 글
         self.unsigned = []  # 부서 이름을 바꾸지 못한 (제목 문단, 사업)
         self.ranged = any(d.get('범위') for d in table.get('부서', []))      # 부서마다 범위가 있나. 부서 표지가 없는 계획서는 사업에 든 글만 부서 파일에 실린다
 
@@ -257,13 +258,13 @@ class Editor:
     def called(self, p, dept, short=True):
         """고치기 전 p에 dept라고 적혀 있던 자리에 지금 적힌 이름. '모두 바꾸기'로 부서 이름을 바꿨을 수 있다. 적혀 있지 않았으면 빈 글.
         short면 '교무기획부'를 '교무부'로 줄여 적은 것도 찾는다."""
-        now, same = saying(p), squeeze(dept)[0]
-        old = self.said.get(p, now)
-        words = {m.span(): m[0] for m in LABEL.finditer(old.translate(DOTS))}
+        now, same = saying(p, self.depts), squeeze(dept)[0]
+        plain = (old := self.said.get(p, now)).translate(DOTS)
+        words = {m.span(): m[0] for m in LABEL.finditer(plain)}
         mine = [t for t, w in words.items() if in_charge(dept, w) and w not in self.depts-{same}]          # 비슷한 이름의 다른 부서는 뺀다
-        # '교육연구부' 안의 '연구부'면 그 말 전체
-        found = [next((t for t in words if t[0] <= a and b <= t[1]), (a, b)) for a, b in spots(old, dept) if '\n' not in old[a:b]]
-        found = [t for t in found if t in mine or t not in words] or [t for t in mine if short and words[t][-1] == same[-1] and ASIDE.match(old, t[1])]
+        # '교육연구부' 안의 '연구부'면 그 말 전체. '유치원/돌봄지원팀'처럼 다른 부서와 함께 적은 것이면 그 이름만
+        found = [next((t for t in words if t[0] <= a and b <= t[1] and not self.depts & {*re.split('[·/]', plain[t[0]:a]), *re.split('[·/]', plain[b:t[1]])}), (a, b)) for a, b in spots(old, dept) if '\n' not in old[a:b]]
+        found = [t for t in found if t in mine or t not in words] or [t for t in mine if short and words[t][-1] == same[-1] and ASIDE.match(old, t[1]) and not torn(p, dept, self.depts)]
         # 이름만 적힌 칸이 있으면 그 칸, 없으면 맨 뒤에 적힌 것
         spot = max(found, key=lambda t: (old[:t[0]][-1:] in ('', '\n') and old[t[1]:][:1] in ('', '\n'), t), default=None)
         return now[slice(*trace(old, now, *spot))].strip() if spot else ''
@@ -272,20 +273,21 @@ class Editor:
         """그 부서를 지금 문서에서 부르는 이름."""
         fronts = [p for d in self.table.get('부서', []) if d['이름'] == dept and d.get('범위') for p in self.block(d['범위'])[:FRONT]]
         nodes = fronts or [self.block(x['범위'])[0] for x in self.table.get('사업', []) if x['부서'] == dept and x.get('범위')]
-        return next(filter(None, (self.called(p, dept, short) for short in (False, True) for p in nodes)), dept)
+        names = (name for short in (False, True) for p in nodes if (name := self.called(p, dept, short)) and name in saying(p))          # 줄을 나눠 적은 이름에서는 띄어쓰기를 알 수 없다
+        return next(names, dept)
 
     def sign(self, p, was, now, x):
         """사업 x를 옮기며 제목 p에 적힌 부서 이름 was를 now로 바꾼다. 못 찾았으면 알릴 수 있게 남긴다. 부서를 적지 않는 묶음 제목은 그대로 두면 된다."""
-        found = [part for part in passages(p) if was and was in part.text]
+        found = [part for part in lines_of(p, self.depts) if was and was in part.text]
         if found:
-            part = next((q for q in found if q.text.strip() == was), found[-1])
+            part = unwrapped(next((q for q in found if q.text.strip() == was), found[-1]))
             old, new = re.escape(was), re.escape(now)          # '교육연구부, 학년부'에서 학년부로 옮기면 앞의 이름만 뺀다
             if m := re.search(rf'{old}\s*[,/]\s*(?={new})|(?<={new})\s*[,/]\s*{old}', part.text):
                 rewrite(part, *m.span(), '', self.colors)
                 return
             rewrite(part, at := part.text.rindex(was), at+len(was), now, self.colors)
             return
-        s = saying(p)
+        s = saying(p, self.depts)
         names = [m[0] for m in LABEL.finditer(s) if ASIDE.match(s, m.end()) and any(in_charge(d, m[0]) for d in self.depts)]
         if (names or p in self.leads or p in self.host) and not any(in_charge(x['새부서'], w) and w not in self.depts-{squeeze(x['새부서'])[0]} for w in names):          # '과학정보부'는 '정보부'가 아니다
             self.unsigned.append((p, x))
@@ -347,8 +349,9 @@ class Editor:
             return target if end is None else end
         return end if self.ranged and self.owner.get(nodes[0]) is None else None
 
-    def after(self, target, nodes, apart=False):
-        """target과 거기에 먼저 붙인 글 다음에 붙인다. 따로 서는 글이 아니면 target이 든 사업의 글이 되고, 먼저 붙인 따로 서는 글보다 앞에 온다."""
+    def after(self, target, nodes, apart=False, at=None):
+        """target과 거기에 먼저 붙인 글 다음에 붙인다. 따로 서는 글이 아니면 target이 든 사업의 글이 되고, 먼저 붙인 따로 서는 글보다 앞에 온다. at은 적은 자리의 문단이다."""
+        self.drawn.update(dict.fromkeys(nodes, at) if at is not None and at is not target and not apart else {})
         spot = target
         while target in self.hosts(spot.getnext()) and (apart or spot.getnext() not in self.alone):
             spot = spot.getnext()
@@ -360,6 +363,14 @@ class Editor:
             if not apart:
                 self.owner[n] = self.owner.get(target)
             spot = n
+
+    def strays(self, p, nodes):
+        """당겨 붙인 글 p가, 붙은 문단이 든 nodes를 옮기거나 베낄 때 따라가지 않나. 사업의 끝에 적은 글이므로, 적은 자리까지 가져가거나 그 사업을 제목부터 가져갈 때만 따라간다."""
+        if p not in self.drawn or self.drawn[p] in nodes:
+            return False
+        x = self.owner.get(p)
+        lead = self.block(x['범위'])[0] if x and x.get('범위') else None
+        return lead not in nodes and (lead not in self.away or lead in self.cut)          # 제목을 먼저 옮겼으면 남은 글과 함께 간다
 
     def lost(self):
         """지우라고 하지 않았는데 문서에서 빠진 글. 빈 줄은 빼고 센다."""
@@ -446,8 +457,8 @@ class Editor:
             return ORDER.index('메모' if work == '넣기' else work), 0, 0            # 칸 주소는 행이 늘기 전에 써야 한다
         if work == '지우기' and any(r['작업'] in ('옮기기', '베끼기') and '#' not in str(r['위치']) and {*self.block(row['위치'])} < {*self.block(r['위치'])} for r in todo):
             return ORDER.index('넣기'), 1, 0            # 옮기거나 베낄 글의 일부를 빼는 것이면 먼저 뺀다. 범위가 더 넓으면 건질 글을 먼저 옮긴 뒤에 지운다
-        if id(row) in self.pulled:          # 앞으로 당겨 붙일 글은, 그 앞 문단에 넣는 다른 글 다음에 온다
-            return ORDER.index(work), .5, 0
+        if id(row) in self.pulled:          # 앞으로 당겨 붙일 글은, 그 앞 문단에 넣는 다른 글 다음에 온다. 저희끼리는 적은 자리의 차례다
+            return ORDER.index(work), .5, self.spot[self.at(row['위치'])[0]]
         if work == '옮기기':            # 앞장 글처럼 따로 서는 글을 먼저 붙여야, 붙인 자리의 사업이 옮겨 가도 제자리에 남는다
             nodes = self.block(row['위치'])
             return ORDER.index(work), any(n in self.leads for n in nodes) or self.stand(nodes, self.at(row['뒤에'])[0]) is None, 0
@@ -519,7 +530,7 @@ class Editor:
         lines = [s for s in str(row['바꿀']).split('\n') if s.strip()]
         made = [make_paragraph(q, self.unmarked(q, s), self.colors) for q, s in zip(self.styles(row, lines, like), lines, strict=True)]
         if tc is None:
-            self.after(self.foothold(p), made)
+            self.after(self.foothold(p), made, at=p)
             return self.number(made)
         for q in reversed(made):
             paras[-1].addnext(q)
@@ -751,7 +762,7 @@ class Editor:
             set_cell(cell, value, self.colors)
             made.append(cell)
             below = grid.get((r+1, c))          # 바로 아래 행과 묶음이 같으면 묶음 칸 하나로 합친다. 왼쪽 묶음이 다르면 예산이나 횟수가 같아도 다른 칸이다
-            alike_ = below is not None and bool(value) and squeeze(cell_text(cell, ''))[0] in self.names_in(below)
+            alike_ = below is not None and bool(value) and below.find(P+'cellSpan').get('colSpan') == sp.get('colSpan') and squeeze(cell_text(cell, ''))[0] in self.names_in(below)          # 옆으로 합친 너비가 다르면 글이 같아도 한 칸이 될 수 없다
             if together and alike_ and (c in merged or closing and c in closing and below in self.rows) and not any(self.holds(tbl, d, c) for d in other):
                 joining.append((cell, below))
             elif not alike_ and not SERIAL.fullmatch(value):
@@ -878,8 +889,12 @@ class Editor:
         roots = {n for n in nodes if n not in self.away or n in self.cut}          # 지운 줄 자리에 넣은 글도 데려간다
         nodes = [n for n in nodes if n not in self.away]      # 먼저 옮긴 문단은 옮긴 곳에 둔다
 
-        def rides(q):       # 거기에 붙인 글까지. 따로 세운 글은 따라가지 않는다
-            return next((z in roots for z in [q, *self.hosts(q)] if z in roots or z in self.alone), False)
+        def rides(q):       # 거기에 붙인 글까지. 따로 세운 글과, 도구가 거기에 당겨 붙인 글은 따라가지 않는다
+            up = [q, *self.hosts(q)]
+            if q in self.drawn and up[-1] in self.spot and silent(up[-1]):          # 사업 끝의 빈 줄에 붙었으면 그 앞의 글을 본다
+                sec, i = self.spot[up[-1]]
+                up += [z for z in self.tops[sec][:i] if not silent(z)][-1:]
+            return next((z in roots for z in up if z in roots or z in self.alone or self.strays(z, roots)), False)
 
         moved = [q for up in dict.fromkeys(n.getparent() for n in nodes) for q in up if rides(q)]
         if target in moved and target is not self.at(row['뒤에'])[0]:         # 뒤에 적은 문단을 먼저 지워, 그 앞에 남은 것이 옮길 글 자신이다
@@ -897,7 +912,12 @@ class Editor:
         self.left.update(dict.fromkeys(moved, moved[0].getprevious()) if spot is not None else {})
         self.pull(moved)
         self.away.update(nodes)
-        self.after(target if spot is None else spot, moved, spot is not None)
+        for q in [q for q in self.drawn if self.host.get(q) in moved and q not in moved]:          # 붙어 있던 문단이 떠났으면 그 앞에 남은 글에 붙인다
+            p = q.getprevious()
+            while p in self.marks or p in self.drawn:
+                p = p.getprevious()
+            self.host[q] = self.root(p)
+        self.after(target if spot is None else spot, moved, spot is not None, self.at(row['뒤에'])[0])
         for p, (ref, *_) in counted(self.book).items() if not self.lists else ():
             self.lists.setdefault(ref, set()).add(p)
         self.number(moved, self.lists)
@@ -921,7 +941,7 @@ class Editor:
         """'넣기'의 글을 붙일 문단. 적은 주소가 어느 사업 범위의 끝이어도 그 빈 줄이 다음 표지의 쪽에 놓여 있으면, 앞쪽에 있는 그 사업의 마지막 글이다. 표지의 쪽에 두면 맡은 부서의 파일에서 빠진다."""
         inside = any(covers(x.get('범위'), *self.spot[p]) for x in self.table.get('사업', []))
         q = self.ahead_of_cover(p) if inside else p
-        while q is not p and blank(q) and q not in self.leads and q.getprevious() is not None:          # 쪽을 채우려고 둔 빈 줄
+        while q is not p and blank(q) and q not in self.leads and q.getprevious() is not None and self.host.get(q.getnext()) is not q:          # 쪽을 채우려고 둔 빈 줄. 거기에 먼저 넣은 글이 있으면 그 글 다음이다
             q = q.getprevious()
         return q
 
@@ -1009,7 +1029,7 @@ class Editor:
             p.addprevious(title)
             p.set('pageBreak', '0')
             self.heads = [title if q is p else q for q in self.heads]
-            was, n = self.said[p].split('\n'), len([*passages(title)])          # 부서는 묶음 제목과 사업 제목에 모두 적혀 있기도 하다
+            was, n = self.said[p].split('\n'), len(lines_of(title, self.depts))          # 부서는 묶음 제목과 사업 제목에 모두 적혀 있기도 하다
             self.titles[p], self.said[title], self.said[p] = title, '\n'.join(was[:n]), '\n'.join(was[n:])
         return self.titles[p]
 
@@ -1101,7 +1121,8 @@ class Editor:
         return len(starts) > 2 and sum(map(self.begins_page, starts)) >= .6*len(starts)
 
     def 베끼기(self, row):
-        nodes, target = [n for n in self.held(row['위치']) if n not in self.alone], self.spot_after(row['뒤에'])          # 그 자리에서 지우거나 넣은 것도 함께 베낀다
+        mine, target = self.block(row['위치']), self.spot_after(row['뒤에'])
+        nodes = [n for n in self.held(row['위치']) if n not in self.alone and not self.strays(n, mine)]          # 그 자리에서 지우거나 넣은 것도 함께 베낀다
         if not nodes:
             raise Problem('베낄 글이 모두 지워졌습니다.')
         twins, spot = [copy.deepcopy(n) for n in nodes], self.stand(nodes, target) if self.ranged else None
@@ -1110,14 +1131,14 @@ class Editor:
         for n in twins:
             drop_page_settings(n)
             drop_memos(n)
-        if said := str(row.get('바꿀') or '').strip():          # 받는 부서의 번호와 이름으로 바꿔 적을 제목. 줄마다 앞에서부터 한 문단씩이고, 빈 줄이면 그 문단은 그대로 둔다
-            heads, lines = [n for n in twins if not silent(n)], said.split('\n')
+        if (said := str(row.get('바꿀') or '')).strip():          # 받는 부서의 번호와 이름으로 바꿔 적을 제목. 줄마다 앞에서부터 한 문단씩이고, 빈 줄이면 그 문단은 그대로 둔다
+            heads, lines = [n for n in twins if not silent(n)], said.rstrip().split('\n')          # 맨 앞의 빈 줄도 첫 문단의 몫이다
             if len(lines) > len(heads):
                 raise Problem(f"'바꿀'에 {len(lines)}줄을 적었는데 베낄 글은 {len(heads)}문단입니다. 맨 앞 문단부터 한 줄씩 적고, 더 넣을 글은 '넣기'로 적으세요.")
             for n, line in zip(heads, lines, strict=False):
                 if line.strip():
                     twins[twins.index(n)] = self.reword(n, line)
-        self.after(target if spot is None else spot, twins, spot is not None)
+        self.after(target if spot is None else spot, twins, spot is not None, self.at(row['뒤에'])[0])
         self.number(twins)
         self.land(row, twins, spot is not None)
 
@@ -1559,9 +1580,72 @@ def heading_key(node, dept):
     return squeeze(text(node))[0].replace(squeeze(dept)[0], '')
 
 
-def saying(p):
-    """문단의 글. 칸과 탭에서 나뉜 자리는 줄바꿈으로 둔다."""
-    return '\n'.join(part.text for part in passages(p))
+def saying(p, depts=()):
+    """문단의 글. 칸과 탭에서 나뉜 자리는 줄바꿈으로 둔다. depts를 주면 줄을 나눠 적은 부서 이름은 한 줄로 잇는다."""
+    return '\n'.join(part.text for part in lines_of(p, depts))
+
+
+class Wrapped(Passage):
+    """좁은 칸에 '과학' / '정보부'처럼 줄을 나눠 적은 부서 이름. 둘째 줄만 보면 다른 부서다."""
+
+    def __init__(self, some):
+        super().__init__(some[0].para, [slot for part in some for slot in part.slots])
+        self.some = some
+
+
+def lines_of(p, depts):
+    """문단의 이어진 글들. 줄을 나눠 적은 부서 이름(depts)은 이어진 글 하나로 본다."""
+    out = []
+    for _, some in groupby(passages(p), lambda part: part.para.getparent()):          # 칸이나 글상자마다
+        some = list(some)
+        while some:
+            n = next((n for n in (3, 2) if len(some) >= n and one_name(some[:n], depts)), 1)
+            out.append(some[0] if n == 1 else Wrapped(some[:n]))
+            some = some[n:]
+    return out
+
+
+def one_name(some, depts):
+    """잇단 줄들에 걸쳐 부서 이름 하나를 적었나. 이름 앞에 번호나 '담당:', 괄호 말고 다른 말이 있으면 알 수 없다."""
+    s = '\n'.join(part.text for part in some).translate(DOTS)
+    for dept in (d for d in depts if d in squeeze(s)[0]):
+        found = re.finditer(r'(?:^[\W\d]*|[(\[〔【:,/·]\s*|(?:담당|주관|부서)\s*)('+r'\s*'.join(map(re.escape, dept))+')장?(?![가-힣])', s)
+        if any(s.count('\n', *m.span(1)) == len(some)-1 for m in found):
+            return all({n.tag for n in between(a, b)} <= {P+'lineBreak'} for a, b in pairwise(some))
+    return False
+
+
+def between(a, b):
+    """이어진 글 a와 b 사이에 놓인 것들. 바로 아랫줄이면 줄바꿈뿐이고, 문단이 다르면 없다."""
+    nodes = [*a.para.iter(), *(b.para.iter() if b.para is a.para.getnext() else ())]
+    after, end = nodes.index(a.slots[-1][0])+1, nodes.index(b.slots[0][0])+(b.slots[0][1] == 'tail') if b.para in nodes else None
+    return [n for n in nodes[after:end] if n.tag not in (P+'p', P+'run', P+'t', P+'linesegarray', P+'lineseg')] if end is not None else [b.para]
+
+
+def unwrapped(part):
+    """줄을 나눠 적은 이름이면 문서에서 한 줄로 이어 붙이고, 그 이어진 글을 돌려준다. 둘째 줄만 고치면 '과학숲부'가 된다."""
+    if isinstance(part, Wrapped):
+        for mark in [n for a, b in pairwise(part.some) for n in between(a, b)]:
+            before, t = mark.getprevious(), mark.getparent()
+            if before is None:
+                t.text = (t.text or '')+(mark.tail or '')
+            else:
+                before.tail = (before.tail or '')+(mark.tail or '')
+            t.remove(mark)
+        for para in dict.fromkeys(q.para for q in part.some if q.para is not part.para):
+            part.para.extend(para.findall(P+'run'))
+            para.getparent().remove(para)
+        drop_lines(part.para)
+    return next(q for q in passages(part.para) if q.slots[0] == part.slots[0])
+
+
+def torn(p, dept, depts):
+    """부서 이름이 두 줄에 걸쳐 있는 듯한데, 앞줄에 다른 말이 있어 알 수 없나. '재미있는 과학' / '정보부'"""
+    for _, some in groupby(lines_of(p, depts), lambda part: part.para.getparent()):
+        s = '\n'.join(part.text for part in some)
+        if any('\n' in s[a:b] for a, b in alike(s, dept)):
+            return True
+    return False
 
 
 def boxed_title(p):
@@ -1661,7 +1745,7 @@ def open_places(ed, wanted):
             if not was:
                 raise Problem(f"표지 {d['표지']}에서 부서 이름을 찾지 못했습니다. 부서 이름이 글로 적힌 표지를 고르세요.")
             like, cover = source[0], [copy.deepcopy(n) for n in source]
-            for part in [part for n in cover for part in passages(n) if was in part.text]:
+            for part in [unwrapped(part) for n in cover for part in lines_of(n, ed.depts) if was in part.text]:
                 rewrite(part, 0, len(part.text), part.text.replace(was, d['이름']), ed.colors)
             renumber(ed.book.head, cover, written=True)          # 본보기 표지의 번호가 '가, 가, 나'로 끊겨 있어도 새 표지는 이어 센다
             for n in cover:
@@ -1696,20 +1780,21 @@ def hand_title(ed, title, x, old, new, stays=False):
     edits = [(part, some) for part in (*parts, *listed) if (some := handed_over(part.text, olds, new, box.own[part]))]
     done = any(part in parts for part, _ in edits)
     for part, some in edits:
-        k = next(k for k, q in enumerate(passages(part.para)) if q.slots == part.slots)
+        unwrapped(part)
+        k = next(k for k, q in enumerate(passages(part.para)) if q.slots[0] == part.slots[0])
         for a, b, said in some:          # 한 곳을 고치면 글 조각이 나뉘니 그때마다 다시 읽는다
             rewrite([*passages(part.para)][k], a, b, said, ed.colors)
-    return done, not done and not any(written_at(part.text, new) for part in parts) and any(handed_over(part.text, olds, new, box.own[part]) for part in rest)
+    return done, not done and (torn(title, x['부서'], ed.depts) or not any(written_at(part.text, new) for part in parts) and any(handed_over(part.text, olds, new, box.own[part]) for part in rest))
 
 
 class Title:
     """사업 x의 제목 문단 p에 든 글. 제목과 한 문단에 묶음 제목이나 장의 차례 상자, 본문의 표가 들어 있기도 하다."""
 
     def __init__(self, ed, x, p):
-        self.p, self.names = p, [s for s in (x['이름'], renamed(x, ed.said[ed.block(x['범위'])[0]], saying(p)).get('새이름', '')) if s]          # 이번에 고친 이름도 사업 이름이다
+        self.p, self.names = p, [s for s in (x['이름'], renamed(x, ed.said[ed.block(x['범위'])[0]], saying(p, ed.depts)).get('새이름', '')) if s]          # 이번에 고친 이름도 사업 이름이다
         self.others = [y['이름'] for y in ed.table.get('사업', []) if y is not x and len(squeeze(y['이름'])[0]) > 3]
         order, self.units = {n: k for k, n in enumerate(p.iter())}, {}          # units는 {바깥 표나 글상자, 문단에 바로 적은 글이면 p: 거기 든 글들}
-        for part in sorted(passages(p), key=lambda part: order[part.slots[0][0]]):
+        for part in sorted(lines_of(p, ed.depts), key=lambda part: order[part.slots[0][0]]):
             self.units.setdefault(([a for a in part.para.iterancestors() if a.tag in (P+'tbl', P+'drawText')] or [p])[-1], []).append(part)
         self.named, self.lists, self.own = [], set(), {}          # 이름이 제목으로 적힌 곳들, 사업을 여럿 늘어놓은 차례들, {글: 이 사업의 이름이 적힌 자리들}
         for u, some in self.units.items():
@@ -1980,7 +2065,7 @@ def record_places(ed, moving):
             said |= set() if blank(p) else {dept}
     def retitled(x):        # 이번에 고친 제목의 번호와 이름. 부서 엑셀에는 한글 파일에 보이는 번호로 적는다
         p = ed.block(x['범위'])[0] if x.get('범위') else None
-        return renamed(x, ed.said[p], saying(q)) if p in ed.said and (q := ed.heir(p)) is not None else {}
+        return renamed(x, ed.said[p], saying(q, ed.depts)) if p in ed.said and (q := ed.heir(p)) is not None else {}
 
     return [{'이름': name, '범위': runs(at)} for name, at in depts.items() if name in said], [         # 빈 줄만 남은 부서는 없어진 것이다
         {'번호': x.get('번호', ''), '이름': x['이름'], '부서': homes[id(x)] or (x['새부서'] if x in moving else x['부서']),      # 직접 옮긴 사업까지, 지금 놓인 자리의 부서

@@ -20,7 +20,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.properties import PageSetupProperties
 
-from hwpx import CLOSED, P, Book, Problem, address, cli, clip, elsewhere, load_json, masked, new_path, old_marks, particle, people, save_clip, spans, squeeze, text, veil
+from hwpx import (CLOSED, H, MARKS, P, Book, Problem, address, cell_text, cli, clip, elsewhere, load_json, masked, new_path, old_marks, outer_tables, own_text, particle, people, save_clip,
+                  spans, squeeze, text, veil)
 from standard import retold
 
 
@@ -71,7 +72,7 @@ DONE = {'바꾸기': '문장 고침', '모두 바꾸기': '이름 바꿈', '넣�
 
 EVERYONE = {'전체', '공통'}          # 부서 칸에 이렇게 적으면 모든 부서다
 AGREED = re.compile('(네|넵|예|응|좋아요|좋습니다|그럼|모두|전부|다)*추천(안|하신|해주신)*((대로|으로)(진행|반영|처리|결정|승인|동의|찬성)?'
-                    '(요|함|해요?|해?주세요|해?주십시오|하세요|하십시오|하시죠|하죠|하면(됩니다|돼요)|합니다|합시다|할게요|하겠습니다|하기로(함|해요|합니다|했습니다)|'
+                    '(요|함|한다|해요?|해?주세요|해?주십시오|하세요|하십시오|하시죠|하죠|하면(됩니다|돼요)|합니다|합시다|할게요|하겠습니다|하기로(함|해요|합니다|했습니다)|'
                     '부탁(드립니다|드려요|해요|합니다)?|좋(아요|습니다|겠습니다|겠어요)|감사합니다)*)?')
 
 
@@ -214,8 +215,10 @@ def report(folder, dept, record, hidden=()):
         new, fixed, sent, memo = (hits[x['번호'] or x['이름'], k] for k in ('새 사업', '고침', '보냄', '메모'))
         moved = not new and (x['번호'] in {c['번호'] for c in came} or x.get('처음부서', dept) != dept)
         what = ['새로 넣음']*bool(new)+['옮겨 옴']*moved+[f'{len(fixed)}곳 고침']*bool(fixed)+[f'글 {len(sent)}곳 보냄']*bool(sent)+[f'메모 {len(memo)}개']*bool(memo)
-        why = [x.get('이유', '')]*bool(new or moved or x.get('판정') == '그대로')+[r.get('왜', '') for r in (*fixed, *sent, *memo)]
-        return ', '.join(what) or '그대로', '\n'.join(dict.fromkeys(filter(None, why)))
+        days = [r for r in fixed if re.search('달력|요일|윤년', r.get('왜') or '')]          # 날짜와 다듬은 말의 까닭까지 모두 이어 붙이면 정작 볼 것이 묻힌다. '바뀐 문장' 시트에 모두 있다
+        rest = [r for r in fixed if all(r is not q for q in days)]
+        why = [*dict.fromkeys(filter(None, [x.get('이유', '')]*bool(new or moved or x.get('판정') == '그대로')+[r.get('왜', '') for r in (*sorted(rest, key=lambda r: r.get('중요') != '꼭'), *sent, *memo)]))]
+        return ', '.join(what) or '그대로', '\n'.join([*why[:5], *[f"그 밖의 까닭 {len(why)-5}개는 '바뀐 문장'과 '확인할 것'에"]*(len(why) > 5), *[f'날짜 {len(days)}곳을 새 달력에 맞춤']*bool(days)])
 
     def line(r):        # 바뀐 문장 한 줄의 (사업, 작업, 바꾸기 전, 바꾼 뒤)
         here, work, said = r.get('사업', ''), DONE.get(r['작업'], r['작업']), r.get('지금', '')
@@ -269,6 +272,8 @@ def report(folder, dept, record, hidden=()):
     if tips:
         sheet(wb, '참고할 지원', ['사업', '알릴 것', '왜', '주요업무 쪽', quote],
               [[names.get(r.get('사업', ''), ''), r['바꿀'], r.get('왜', ''), r.get('쪽') or '', r.get('원문', '')] for r in tips], (26, 60, 40, 12, 50))
+    if dept == '공통' and record.get('_남은곳'):
+        sheet(wb, '아직 작년 것인 곳', ['자리', '무엇', '적힌 해', '새 내용(누가, 언제)'], [[*row, ''] for row in record['_남은곳']], (70, 16, 26, 40))
     if dept == '공통' and record.get('채운표'):          # 받은 시수 편제와 학교평가로 채운 앞장의 표. 고침 목록에는 없다
         sheet(wb, '받은 자료로 채운 표', ['표', '자료', '한 일', '남은 것'], [[r.get(k, '') for k in ('표', '자료', '한 일', '남은 것')] for r in record['채운표']], (44, 36, 36, 60))
     veil(wb, hidden)
@@ -303,10 +308,51 @@ def outside(book, taken):
     return out
 
 
+LEFT = re.compile('시수|수업 ?일수|학사 ?일정|월별|일정|행사|현황|결과|설문|만족도|SWOT|강점|약점|예산|세입|세출|업무 ?분장|조직|시간표|배정|배당|편제|편성|발전 ?계획|반영|협의|정책 ?방향|교육 ?방향')          # 해마다 새로 적는 표
+RULE = re.compile('학칙|규정|규칙|조례|법률|법적|상징|교가|교표')
+HEAD = re.compile(r'\s*(?:([Ⅰ-Ⅻ]|제\s?\d+\s?장)|(\d{1,2})\.(?![\d.])|([가-하])\.|(\d{1,2})\)|([가-하])\)|\((\d{1,2})\)|([①-⑳]))\s*\S')          # 큰 제목부터
+
+
+def left_over(book, rest):
+    """부서에 들지 않은 앞장과 부록에서, 해마다 새로 적는 표와 그림인데 이번에 글을 고치지 않은 것. [[자리, 무엇, 적힌 해]]. 선생님이 계획을 마무리하며 채우실 곳이다."""
+    marked, out = {c.get('id') for c in book.head.iter(H+'charPr') if (c.get('textColor') or '').upper() in {v.upper() for v in MARKS.values()}}, {}
+    for sec, lo, hi in rest:
+        path = {}          # {제목의 단계: 제목}
+        for p in book.tops(sec)[lo:hi]:
+            said, tables = ' '.join(text(p).split()), outer_tables(p)
+            big, title = [t for t in tables if len(t.findall(P+'tr')) > 2], None
+            if not big and 1 < len(said) <= 60 and not re.search(r'[다요]\.?$', said):
+                title = m.lastindex if (m := HEAD.match(said)) else 0 if tables or next(p.iter(P+'drawText'), None) is not None else None
+                if title is not None:
+                    path = {**{k: v for k, v in path.items() if k < title}, title: said[:44]}
+            pictures = 0 if big or title is not None else sum(1 for _ in p.iter(P+'pic'))          # 제목 옆의 그림은 꾸밈이다
+            where, top = ' > '.join([*path.values()][-2:]), ' '.join(' '.join(cell_text(tc, ' ').split()) for t in big for tc in t.findall(P+'tr')[0].findall(P+'tc'))
+            if not (big or pictures) or RULE.search(where) or not LEFT.search(f'{where} {top[:80]}') or any(r.get('charPrIDRef') in marked for r in p.iter(P+'run')):
+                continue
+            row = out.setdefault(where or top[:40], [0, 0, set()])
+            row[0], row[1] = row[0]+len(big), row[1]+pictures
+            row[2] |= set(re.findall(r'(?<!\d)20[12]\d(?!\d)', ' '.join(own_text(q) for q in p.iter(P+'p'))))
+    return [[where, ', '.join([f'표 {n}개']*bool(n)+[f'그림 {k}개']*bool(k)), ', '.join(sorted(years)[-4:])] for where, (n, k, years) in out.items()]
+
+
+def taken_out(record, rest):
+    """앞장의 글 사이에 있다가 부서 파일로 나간 사업들. 부서 표지가 없는 계획서에서 앞장의 특색사업이나 특수학급 계획을 사업으로 적으면, 그 글이 '앞장과 부록'에서 빠져 제목만 남는다."""
+    away, out, some = {(s, i) for s, lo, hi in rest for i in range(lo, hi)}, [], []
+    rows = sorted((spans(x['범위'])[0], spans(x['범위'])[-1], n) for n, x in enumerate(record['사업']) if x.get('범위'))
+    for k, (_, end, n) in enumerate(rows):
+        some.append(record['사업'][n])
+        if k+1 < len(rows) and rows[k+1][0][:2] == (end[0], end[2]):          # 다음 사업이 바로 이어진다
+            continue
+        sec, lo, _ = spans(some[0]['범위'])[0]
+        out += some if len(some) < 6 and 2*len(some) < len(rows) and (sec, lo-1) in away and (end[0], end[2]) in away else []
+        some = []
+    return out
+
+
 def hints(roots):
     """안내문에 넣을 메모 수와, 섞여 있는 연도."""
     memos = sum(1 for root in roots for f in root.iter(P+'fieldBegin') if f.get('type') == 'MEMO')
-    years = Counter(re.findall(r'(?<!\d)20[2-3]\d(?!\d)', ' '.join(text(p) for root in roots for p in root.findall(P+'p'))))
+    years = Counter(re.findall(r'(?<!\d)20[2-3]\d(?!\d)', ' '.join(own_text(q) for root in roots for q in root.iter(P+'p'))))
     seen = ', '.join(f'{y}년 {n}곳' for y, n in sorted(years.items()))
     return (f'\n   물어볼 것을 적은 메모가 {memos}개 있습니다. 답을 본문에 적고 메모는 지워 주세요.' if memos else '',
             f'\n   이 파일에 적힌 연도는 {seen}입니다. 연도만 바꾼 곳은 칠하지 않았습니다. 작년 것이 남아 있으면 알려 주세요.' if len(years) > 1 else '')
@@ -372,9 +418,14 @@ def main(argv=None):
         save_clip(book, clip(book, rest), out/REST/f'{REST}.hwpx')
         # 부서 밖에서 바뀐 것만 싣는다. '모두 바꾸기'는 늘 공통으로 적히므로 바뀐 곳을 본다
         away = [r for r in record['고침'] if r['작업'] != '참고' and reaches(r, '공통')]
-        done = report(out/REST, '공통', {**record, '고침': away, '정할것': []}, known)['done']
-        (out/REST/'안내.txt').write_text('부서에 보내지 않는 파일입니다. 앞쪽 표, 특색사업, 부록에서 바뀐 곳을 교육과정 담당 부서가 확인할 때 씁니다.\n', encoding='utf-8-sig')
+        left = left_over(book, rest)
+        done = report(out/REST, '공통', {**record, '고침': away, '정할것': [], '_남은곳': left}, known)['done']
+        lent = taken_out(record, rest)
+        (out/REST/'안내.txt').write_text('부서에 보내지 않는 파일입니다. 앞쪽 표, 특색사업, 부록에서 바뀐 곳을 교육과정 담당 부서가 확인할 때 씁니다.\n'+f"해마다 새로 적는 표와 그림 가운데 이번에 글을 고치지 않은 {len(left)}곳을 '바뀐 내용.xlsx'의 '아직 작년 것인 곳'에 적었습니다. 새 자료가 나오는 대로 채우면 계획이 마무리됩니다.\n"*bool(left)
+                                              +f"앞장의 글 사이에 있던 사업 {len(lent)}개({', '.join(masked(x['이름'], known)[:20]+' → '+x['부서'] for x in lent)})의 글은 부서 파일에만 있고 여기에는 앞뒤 글만 남아 있습니다. 모을 때 제자리에 넣어 주세요.\n"*bool(lent), encoding='utf-8-sig')
         print(f'{REST}: 바뀐 문장 {done}. 부서에 보내지 않고 교육과정 담당 부서가 봅니다.')
+        if left:
+            print(f"아직 작년 것인 표와 그림 {len(left)}곳을 '{REST}/바뀐 내용.xlsx'의 '아직 작년 것인 곳'에 적었습니다. 선생님께 드리는 말에서 채우실 것으로 묶어 알리세요. {', '.join(row[0].split(' > ')[-1][:22] for row in left[:14])}{' …' if len(left) > 14 else ''}")
     if open_ := [str(q.get('순번', n)) for n, q in enumerate(record.get('정할것', []), 1) if not q.get('답') and squeeze(q.get('부서') or '')[0] in ('', *EVERYONE)]:
         print(f"선생님이 정하실 물음 가운데 답이 빈 것 {len(open_)}개({', '.join(open_)})는 부서에 싣지 않았습니다. 답을 받아 적거나, 미루셨으면 '답'에 나중에 정함이라고 적어 다시 만드세요.")
     if a.dates_later and not re.search('학사일정|날짜', ' '.join(str(v) for q in record.get('정할것', []) for v in q.values())):

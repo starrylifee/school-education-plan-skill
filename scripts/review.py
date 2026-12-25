@@ -76,7 +76,8 @@ def school_name(book):
 def pictured(table, book):
     """앞장의 교육청 방향이 그림인데 아무 데서도 다루지 않은 것. 글이 없어 지난해 것인지 도구도 사람도 지나치기 쉽다."""
     starts = [spans(x['범위'])[0][:2] for x in table['사업'] if x.get('범위')]
-    said = squeeze(' '.join(str(v) for key in ('정할것', '고침', '살필것') for r in table.get(key) or [] for k, v in r.items() if k in ('물음', '추천', '바꿀', '왜', '지금', '무엇', '결정')))[0]
+    said = [(key, squeeze(' '.join(str(v) for k, v in r.items() if k in ('물음', '추천', '바꿀', '왜', '지금', '무엇', '결정')))[0]) for key in ('정할것', '고침', '살필것') for r in table.get(key) or []]
+    said = [t for key, t in said if re.search('교육(?:청|지원청)?의?(?:정책)?방향|정책방향', t) and (key != '고침' or re.search('그림|표어|이미지', t))]          # 본문의 한 줄을 고친 것은 그림을 본 것이 아니다
     out = []
     for s in sorted(book.sections):
         tops = book.tops(s)
@@ -86,7 +87,7 @@ def pictured(table, book):
                 continue
             if not OFFICIAL.search(title) and (re.search('본교|우리|학교', title) or (name := school_name(book)) and name in title):          # '본교 교육 방향'이나 학교 이름을 붙인 '별빛교육의 방향'은 학교가 정한 것이다
                 continue
-            if next((q for q in tops[i:i+3] if next(q.iter(P+'pic'), None) is not None and len(squeeze(text(q))[0]) < 40), None) is not None and not re.search('교육(?:청|지원청)?의?(?:정책)?방향|정책방향', said):
+            if next((q for q in tops[i:i+3] if next(q.iter(P+'pic'), None) is not None and len(squeeze(text(q))[0]) < 40), None) is not None and not said:
                 out.append(f'[{s}/{i}] {title}')
     return [f"앞장의 교육청 방향이 그림인 곳 {len(out)}곳: {', '.join(out)}. 그림을 보고 지난 방향이면 언제 맞출지 정할것에 함께 적으세요."] if out else []
 
@@ -135,7 +136,7 @@ def idle_answers(table, book=None, programs=None):
         if not sheet.hers(q) or not answer:
             continue
         about = sheet.named_in(table, q)
-        told = tip if tip and sheet.follows(q, about) else answer
+        told = tip if tip and sheet.follows(q) else answer
         groups, counts = values(told)
         years, mine = frozenset().union(*groups), {x['번호'] or x['이름'] for x in about}
         if not (years or counts) or re.search('나중|뒤에|미[루룬]|보류' if book else '그대로|나중|뒤에|미룬|보류|않는다', told):
@@ -431,13 +432,13 @@ def unused_items(table, pages, where, others):
     said = [str(s or '') for r in table.get('고침', []) for s in (r.get('원문'), new_text(r), r.get('왜'))]
     said += [str(s) for q in settled_asks(table) if q.get('어디서') not in LISTS for s in q.values()]
     told = [pairs(s) for w in said for s in ([w] if len(w) <= 200 else re.split(r'[\n;]|(?<=다)\.', w))]          # 긴 글을 통째로 견주면 흔한 말만 겹쳐도 쓴 것이 된다
-    items = getattr(pages, 'items', [])
+    items, kinds = getattr(pages, 'items', []), getattr(pages, 'kinds', {})          # 기준표는 초등학교의 일만 갈래를 붙여 모은 것이라, 교육청이 하는 일을 어림으로 걸러 내지 않는다
     heads = r'0\d\s' if 2*sum(bool(re.match('[●◆]', s)) for _, s in items) > len(items) else r'[●◆]|0\d\s'          # ●를 항목마다 붙인 PDF도 있다
     linked, out = {c for x in table['사업'] for c in x.get('과제', [])}, {}
     for c in sorted(linked & set(where), key=lambda c: tuple(map(int, c.split('-')))):
         out[c] = []
         for n, s in items:
-            if where[c][0] <= n <= where[c][1] and not re.match(heads, s) and len(re.findall('[가-힣]', s)) >= 12 and (helping(s) or ('초' in s or not others.search(s)) and ('초' in s or not FEW.search(s)) and not OFFICE_WORK.search(re.sub(r'\([^()]*\)', '', s))):          # 괄호 안의 '지원시스템'은 도구의 이름이지 하는 일이 아니다
+            if where[c][0] <= n <= where[c][1] and not re.match(heads, s) and (kinds or len(re.findall('[가-힣]', s)) >= 12) and (kinds or helping(s) or ('초' in s or not others.search(s)) and ('초' in s or not FEW.search(s)) and not OFFICE_WORK.search(re.sub(r'\([^()]*\)', '', s))):          # 괄호 안의 '지원시스템'은 도구의 이름이지 하는 일이 아니다
                 want = pairs(s)
                 if not any(len(want & have) > .45*len(want) for have in told):
                     out[c].append((n, ('(교육지원청이 돕는 일. 토막마다 맡을 부서에 참고로 알린다) ' if helping(s) else '(몇 학교만. 신청하면 쓸 수 있는지) '*bool(FEW.search(s)))+s))
@@ -793,6 +794,14 @@ def works(s):
     return list(dict.fromkeys(out))
 
 
+AIMED = {'교직원': '교직원|교원|교사|직원', '학생': '학생|(?<!\\d)[1-6]\\s?학년|어린이', '학부모': '학부모|보호자'}
+
+
+def aimed(s):
+    """글에 적힌 대상"""
+    return {who for who, look in AIMED.items() if re.search(look, s)}
+
+
 WHOM = re.compile('학부모|교직원|교원|교사|학생|지도자|선수|운동부|학교장|강사|운영위원|[1-6]학년')
 
 
@@ -853,6 +862,15 @@ TIMES = re.compile(r'(\d+)\s*(시간|차시|회)')
 ALIKE = {'약물', '마약'}, {'자살', '생명존중'}          # 이름만 다르게 적는 같은 의무
 
 
+SAFETY = {'안전교육'}
+
+
+def alike(about, names, also, others):
+    """두 글이 같은 의무를 말하나. '교통안전교육'과 '재난안전교육'은 안전교육이라는 말만 같다."""
+    same = (about | names) & (also | others)
+    return bool(same) and not (same == SAFETY and names-SAFETY and others-SAFETY)
+
+
 def vanished_duties(cut, rows, book, plan=None, origin=None):
     """지우거나 바꾸면서 문서에서 사라지는 의무 시간과 횟수. (매듭짓지 않은 것, '남는자리'나 까닭을 적은 것). origin은 {최상위 문단: 고치기 전의 (구역, 차례)}다. cut은 {고침 순번: [(지울 글, 그 글이 든 줄)]}, book은 고침을 모두 넣어 본 문서, plan은 시수표의 {주제: [(줄, 적힌 수들)]}다."""
     def parts(s):
@@ -870,7 +888,7 @@ def vanished_duties(cut, rows, book, plan=None, origin=None):
             for part in parts(old):
                 for about, names, v in dues_in(part):
                     mine = about or names
-                    if made and (not mine or any(mine & (a | b) for a, b, _ in made)):          # 15시간을 17시간으로 고친 것이나 시간 칸만 고친 것은 사라진 것이 아니다
+                    if made and (not mine or any(alike(about, names, a, b) and not (aimed(part) and (who := aimed(new_text(r))) and not aimed(part) & who) for a, b, _ in made)):          # 15시간을 17시간으로 고친 것이나 시간 칸만 고친 것은 사라진 것이 아니다
                         continue
                     mark, twin = bits(about | names), [t for t in fresh if t[2] == v and any(about | t[0] <= same for same in ALIKE if about and t[0])]
                     if some := twin or [t for t in fresh if t[2] == v and not (about and t[0])]:          # 이름을 바꿔 적은 것이다. 둘 다 정해 둔 주제면 '약물'을 '도박'으로 갈아 끼운 것이다
@@ -879,13 +897,15 @@ def vanished_duties(cut, rows, book, plan=None, origin=None):
                             swapped.append((n, mine, v, new[0] | new[1]))
                         continue
                     claims.append((n, part.strip() if mine else line, v, *((about, names) if mine else subjects(line))))
-    held_ = [(a | b, v, squeeze(said)[0]) for _, said, _ in units(book) for a, b, v in dues_in(said, TIMES)] if claims or swapped else []
+    held_ = [(a | b, v, squeeze(said)[0], aimed(said)) for _, said, _ in units(book) for a, b, v in dues_in(said, TIMES)] if claims or swapped else []
 
-    def kept(w, v, loose=False):          # loose면 띄어쓰기만 다르게 옮겨 적은 것도 본다. 정해 둔 주제 이름은 한 줄에 다른 주제와 함께 나오기도 해 그렇게 보지 않는다
-        return any(v == have and (w in names or loose and len(squeeze(w)[0]) > 2 and squeeze(w)[0] in said) for names, have, said in held_) or any(int(re.match(r'\d+', v)[0]) in map(int, have) for _, have in (plan or {}).get(w, ()) if not v.endswith('회'))
+    def kept(w, v, loose=False, who=frozenset()):          # loose면 띄어쓰기만 다르게 옮겨 적은 것도 본다. 정해 둔 주제 이름은 한 줄에 다른 주제와 함께 나오기도 해 그렇게 보지 않는다. who는 지운 글의 대상. 학생의 교육이 남았다고 교직원의 의무가 남은 것은 아니다
+        core = m[1] if (m := re.fullmatch('(.+)안전(?:교육)?', squeeze(w)[0])) else ''          # '교통안전교육'은 '안전교육(교통, 재난)'으로 적기도 한다
+        return any(v == have and not (who and whom and not who & whom) and (w in names or loose and len(squeeze(w)[0]) > 2 and squeeze(w)[0] in said or core and core in said and '안전' in said) for names, have, said, whom in held_) or any(int(re.match(r'\d+', v)[0]) in map(int, have) for _, have in (plan or {}).get(w, ()) if not v.endswith('회'))
 
     for n, line, v, about, names in claims:
-        lost = [w for w in sorted(about) if not kept(w, v)] if about else sorted(names) if names and not any(kept(w, v, True) for w in names) else []
+        who, own_ = aimed(line), names-SAFETY if about == SAFETY else set()          # 안전교육은 이름이 저마다 달라 이름으로 찾는다
+        lost = [w for w in sorted(about) if not kept(w, v, who=who)] if about and not own_ else sorted(own_ or names) if (own_ or names) and not any(kept(w, v, True, who) for w in own_ or names) else []
         if lost:
             out.setdefault((n, line), []).append(v)
     given, tops = {n: r for n, r in rows}, {at: p for p, at in (origin or {}).items()}

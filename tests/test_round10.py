@@ -317,7 +317,7 @@ def test_words_that_only_modify_are_not_topics():
     assert sheet.subjects_of('깊이 있는 학습을 위한 수업·평가 혁신') == [] == sheet.subjects_of('중단 없는 교육 기회 제공') and '독도' in sheet.subjects_of('평화·통일, 독도교육 확대')
 
 
-@pytest.mark.parametrize('said, same', [('네', True), ('네, 옮겨 주세요', True), ('좋습니다', True), ('연구부로 옮긴다.', True), ('추천대로', True), ('네, 하지만 2학기에', False), ('나중에 정함', False), ('옮기지 않는다', False)])
+@pytest.mark.parametrize('said, same', [('네', True), ('네, 옮겨 주세요', False), ('네, 승인합니다', True), ('좋습니다', True), ('연구부로 옮긴다.', True), ('추천대로', True), ('네, 하지만 2학기에', False), ('나중에 정함', False), ('옮기지 않는다', False)])
 def test_answers_that_follow_the_advice(said, same):
     assert sheet.follows({'추천': '연구부로 옮긴다', '답': said}) is same
 
@@ -648,7 +648,7 @@ def test_answers_against_the_advice_point_at_what_was_written(tmp_path):
     t = plan([('하늘부', '0/1-0/4'), ('숲부', '0/5-0/6')], [program('1-1', '상담주간 운영', '하늘부', '0/2-0/4'), program('1-2', '숲길 걷기', '숲부', '0/6-0/6')],
              [{'사업': '1-1', '작업': '바꾸기', '위치': '0/3', '지금': '학기마다 1회 운영한다.', '바꿀': '학기마다 2회 운영한다.', '왜': '상담주간을 늘린다'}, {'사업': '1-2', '작업': '바꾸기', '위치': '0/6', '지금': '걷는다', '바꿀': '산책한다', '왜': '말'}],
              [{'물음': '상담주간을 학기마다 2회로 늘릴까요?', '추천': '늘린다.', '답': '올해처럼 1회만 합니다'}, {'물음': '숲길 걷기(1-2)를 하늘부로 옮길까요?', '추천': '옮긴다.'}, {'물음': '안전 업무를 어느 부서가 맡을까요?', '추천': '숲부로 옮긴다.'}])
-    assert '고침 1' in sheet.swayed(t)[0] and '고침 2' not in sheet.swayed(t)[0] and len(sheet.swayed(t)) == 1
+    assert '고침 1' in sheet.against(t)[0] and '고침 2' not in sheet.against(t)[0] and len(sheet.against(t)) == 1
     assert '2(1-2)' in sheet.unwritten(t)[0]
     assert any('적지 않은 물음 3' in s for s in sheet.loose_ends(t))
     t['사업'][1]['새부서'] = '하늘부'
@@ -691,9 +691,9 @@ def test_sums_in_sentences_and_weeks_with_a_long_holiday(tmp_path):
 
 # ── 아홉 번째 검토: 코드 ──
 @pytest.mark.parametrize('tip, said, want', [
-    ('숲부로 옮긴다.', '네, 그대로 두세요', '다름'), ('숲부로 옮긴다.', '숲부로 옮겨 주세요', '따름'), ('숲부로 옮긴다.', '승인', '따름'), ('숲부로 옮긴다.', '숲부 말고 바다부로', '다름'), ('숲부로 옮긴다.', '바다부로 옮겨 주세요', '다름'),
-    ('연 3회로 늘린다.', '늘리지 말고 연 2회로 둡니다', '다름'), ('5월에 한다.', '9월에 합니다', '다름'), ('그대로 둔다.', '네, 그대로 두세요', '따름'), ('세운다.', '나중에 정함', '다름'), ('합친다.', '교감선생님과 의논', '모름'), ('합친다.', '', '')])
-def test_an_answer_is_read_for_what_it_means(tip, said, want):
+    ('숲부로 옮긴다.', '네, 그대로 두세요', '다름'), ('숲부로 옮긴다.', '숲부로 옮겨 주세요', '다름'), ('숲부로 옮긴다.', '숲부로 옮긴다', '따름'), ('숲부로 옮긴다.', '승인', '따름'), ('숲부로 옮긴다.', '숲부 말고 바다부로', '다름'), ('숲부로 옮긴다.', '바다부로 옮겨 주세요', '다름'),
+    ('연 3회로 늘린다.', '늘리지 말고 연 2회로 둡니다', '다름'), ('5월에 한다.', '9월에 합니다', '다름'), ('그대로 둔다.', '네, 그대로 두세요', '다름'), ('세운다.', '나중에 정함', '다름'), ('합친다.', '교감선생님과 의논', '다름'), ('합친다.', '', '')])
+def test_only_a_plain_yes_is_read_as_a_yes(tip, said, want):
     assert sheet.stance({'추천': tip, '답': said}) == want
 
 

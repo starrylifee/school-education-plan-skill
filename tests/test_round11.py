@@ -28,17 +28,21 @@ TURN = p().replace('pageBreak="0"', 'pageBreak="1"')          # 쪽 나눔이 �
 
 
 # ── 답과 승인 ──
-@pytest.mark.parametrize('ask, tip, said, to, told', [
+@pytest.mark.parametrize('ask, tip, said, to, left', [
     ('별빛 관찰하기를 숲부로 옮길까요?', '숲부로 옮긴다.', '네, 그대로 두세요', '숲부', '하늘부 → 숲부'),
     ('별빛 관찰하기를 연 3회로 늘릴까요?', '연 3회로 늘린다.', '늘리지 말고 지금처럼 연 2회로 둡니다', '', '고침 1'),
-    ('별빛 관찰하기를 숲부로 옮길까요?', '숲부로 옮긴다.', '숲부 말고 바다부로 옮긴다', '바다부', ''),          # 답대로 고쳐 두었다
-    ('별빛 관찰하기를 몇 월에 할까요?', '5월에 한다.', '9월에 합니다', '숲부', '')])          # 옮기기를 여쭌 물음이 아니다
-def test_only_what_goes_against_the_answer_stops_the_plan(ask, tip, said, to, told):
-    """답과 반대인 옮기기나 고침이 남으면 정하신 것과 거꾸로 된 계획서가 나온다. 답대로 고쳐 둔 것이나 다른 물음의 답 때문에 멈추지는 않는다."""
+    ('별빛 관찰하기를 숲부로 옮길까요?', '숲부로 옮긴다.', '숲부 말고 바다부로 옮긴다', '바다부', '찾지 못함'),          # 답대로 고쳐 두었다
+    ('별빛 관찰하기를 몇 월에 할까요?', '5월에 한다.', '9월에 합니다', '숲부', '찾지 못함')])          # 옮기기를 여쭌 물음이 아니다
+def test_what_was_written_for_the_advice_is_shown_with_the_answer(ask, tip, said, to, left):
+    """풀어 적으신 답은 물음, 추천과 나란히 보여 주고, 추천에 맞춰 적어 둔 것이 남았으면 짚어 준다. 읽고 맞춰 보았다고 적으면 더 묻지 않고, 답이 달라지면 다시 묻는다."""
     fixes = [{'사업': '1-1', '작업': '바꾸기', '위치': '0/3', '지금': '연 2회', '바꿀': '연 3회'}]*(not to)
     t = plan([('하늘부', '0/1-0/3'), ('숲부', '0/4-0/5'), ('바다부', '0/6-0/7')], [program('1-1', '별빛 관찰하기', '하늘부', '0/2-0/3', to)], fixes, [{'물음': ask, '추천': tip, '답': said}])
-    found = sheet.against(t)
-    assert told in found[0] if told else not found
+    shown, = sheet.against(t)
+    assert left in shown.split('적어 둔 듯한 것:')[1] and all(s in shown for s in (ask, tip, said))
+    sheet.insist(t, '정할것1')
+    assert not sheet.against(t)
+    t['정할것'][0]['답'] = '다시 생각해 보니 겨울에'
+    assert sheet.against(t)
 
 
 def test_go_does_not_carry_on_against_the_answer(tmp_path, monkeypatch):
@@ -428,24 +432,22 @@ def test_only_programs_the_map_missed_are_told(tmp_path):
 
 # ── 답을 읽는 말 ──
 ANSWERS = {
-    '따름': '네|넵!|예 좋습니다|승인|승인합니다|좋아요|OK|ㅇㅇ|추천대로|네, 추천대로 해 주세요|옮겨 주세요|옮겨주세요|바다부로 옮겨주세요|바다부로 옮기는 게 좋겠습니다|옮깁시다|옮기면 됩니다|옮겨도 됩니다|네, 바다부로 옮겨 주세요. 감사합니다|바다부|바다부로|그렇게 하세요'
-            '|옮기기로 합니다|별빛 관찰하기는 바다부로 옮겨 주세요|동의합니다|찬성|옮김|네 그대로 진행해 주세요|좋은 생각입니다|네, 옮기는 걸로 하겠습니다|바다부로 옮기는 것이 좋을 것 같습니다|네. 담당 선생님께 알려 주세요',
-    '다름': '안 옮깁니다|안옮겨도 돼요|못 옮깁니다|옮길 필요 없습니다|옮기는 것은 반대입니다|옮기기 어렵습니다|옮기는 건 무리입니다|싫습니다|그대로 둡니다|네, 그대로 두세요|지금처럼 하늘부|하늘부에 두세요|옮기지 않습니다|옮기지 마세요|취소|보류|나중에|안전부로'
-            '|바다부 말고 하늘부로|이번에는 빼 주세요|남겨 주세요|네, 그런데 3월부터|그대로',
-    '모름': '교감선생님과 의논|회의 때 정합시다|글쎄요|일단 바다부로 옮겨 봅시다|바다부로 옮길까요?|옮기기 전에 확인|부장님께 여쭤보세요|바다부랑 같이 하면 좋겠어요|고민 중입니다|옮기는 것을 검토|바다부 부장님이 좋다고 하면 옮겨요'}
+    '따름': '네|넵!|예 좋습니다|승인|승인합니다|좋아요|OK|ㅇㅇ|추천대로|네, 추천대로 해 주세요|동의합니다|찬성|네 그대로 진행해 주세요|네, 그렇게 합시다|바다부로 옮긴다',
+    '다름': '옮겨 주세요|바다부로 옮겨주세요|네, 바다부로 옮겨 주세요. 감사합니다|옮깁시다|안 옮깁니다|못 옮깁니다|옮길 필요 없습니다|옮기는 것은 반대입니다|옮기기 어렵습니다|싫습니다|그대로 둡니다|네, 그대로 두세요|지금처럼 하늘부|하늘부에 두세요|옮기지 마세요'
+            '|바다부 말고 하늘부로|이번에는 빼 주세요|네, 그런데 3월부터|그대로|합시다|네, 합시다|네, 하던 대로 합시다|네, 원래대로 합시다|네, 지금 부서에서 합시다|교감선생님과 의논|글쎄요|일단 바다부로 옮겨 봅시다|바다부로 옮길까요?|네?|나중에 정함|바다부 부장님이 좋다고 하면 옮겨요'}
 
 
 @pytest.mark.parametrize('want, said', [(want, s) for want, some in ANSWERS.items() for s in some.split('|')])
 def test_a_refusal_is_never_read_as_a_yes(want, said):
-    """'옮기기 어렵습니다'에도 추천의 낱말이 들어 있다. 모든 낱말이 하자는 말일 때만 따르신 것으로 읽는다."""
+    """'옮기기 어렵습니다'에도 추천의 낱말이 들어 있고, '네, 하던 대로 합시다'도 '네'로 시작한다. 승낙하는 말로만 된 답이라야 따르신 것으로 읽고, 나머지는 AI가 읽게 한다."""
     assert sheet.stance({'물음': '별빛 관찰하기(1-1)를 바다부로 옮길까요?', '추천': '바다부로 옮긴다.', '답': said}) == want
 
 
 @pytest.mark.parametrize('said, agreed', [
-    *((s, True) for s in '승인|네|합쳐 주세요|합칩시다|없애 주세요|좋습니다|동의합니다|반영|구름 기록은 없애 주세요|○'.split('|')),
-    *((s, False) for s in '없애지 못합니다|합치는 것 반대|합치기 어렵습니다|합치기 전에 한 번 더 봅시다|살려 주세요|합치지 말고 두세요|빼 주세요|이건 남겨 주세요|고민 중|합칠까요?|안전부와 의논|합치면 안 됩니다|없애면 곤란합니다|합치자는 말이 있었나요|부장회의에서 정함|그대로|그대로 두기|나중에 봅시다|음…'.split('|'))])
+    *((s, True) for s in '승인|네|좋습니다|동의합니다|반영|승인합니다|○'.split('|')),
+    *((s, False) for s in '합쳐 주세요|합칩시다|없애 주세요|숲부에서 합시다|숲부에서 진행해 주세요|이 사업은 합시다|없애지 못합니다|합치는 것 반대|합치기 어렵습니다|합치기 전에 한 번 더 봅시다|살려 주세요|합치지 말고 두세요|빼 주세요|이건 남겨 주세요|고민 중|합칠까요?|안전부와 의논|합치면 안 됩니다|없애면 곤란합니다|합치자는 말이 있었나요|부장회의에서 정함|그대로|그대로 두기|나중에 봅시다|음…'.split('|'))])
 def test_words_beside_a_program_to_merge(said, agreed):
-    assert sheet.yes(said, program('2', '구름 기록', '하늘부', '0/4-0/5')) == agreed
+    assert sheet.nods(said) == agreed
 
 
 # ── 쪽을 통째로 지울 때 ──
@@ -498,7 +500,7 @@ def test_names_written_after_the_work_in_a_chart_file_are_hidden(tmp_path):
 def test_naming_the_department_while_saying_no_is_still_a_no(ask, said, to, told):
     """'숲부로 옮기지 말고'에도 숲부가 나온다. 답에 맞춰 이미 다른 부서로 고쳐 둔 것은 막지 않는다."""
     t = plan([('하늘부', '0/1-0/3'), ('바다부', '0/4-0/5'), ('안전부', '0/6-0/7')], [program('1-1-1-1', '별빛 관찰하기', '하늘부', '0/2-0/3', to)], [], [{'물음': f'별빛 관찰하기(1-1-1-1)를 바다부로 {ask}?', '추천': '바다부로 옮긴다.', '답': said}])
-    assert bool(sheet.against(t)) == told
+    assert (f'하늘부 → {to}' in sheet.against(t)[0]) == told
 
 
 def test_words_written_beside_a_row_outlive_the_next_merge(tmp_path, capsys):
@@ -587,9 +589,9 @@ def test_a_question_without_a_tip_has_nothing_to_go_against():
     row = {'사업': '1', '작업': '바꾸기', '위치': '0/3', '지금': '학부모 상담주간을 5월에 연다.', '바꿀': '학부모 상담주간을 6월 둘째 주에 연다.', '확인': '승인', '갈래': '학교'}
     for tip in ('', '5월에 한다.'):
         t = plan([('하늘부', '0/1-0/3')], [program('1', '학부모 상담', '하늘부', '0/2-0/3')], [row], [{'물음': '학부모 상담주간을 몇 월에 할까요?', '추천': tip, '답': '6월 둘째 주'}])
-        assert not sheet.swayed(t) and not sheet.against(t)
+        assert '찾지 못함' in sheet.against(t)[0] if tip else not sheet.against(t)
     t['고침'][0]['바꿀'] = '학부모 상담주간을 5월 첫째 주에 연다.'
-    assert '추천과 다르게' in sheet.swayed(t)[0]
+    assert '고침 1' in sheet.against(t)[0]
 
 
 def test_three_part_program_numbers_are_not_office_tasks(tmp_path):

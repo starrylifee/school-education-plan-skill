@@ -22,7 +22,7 @@ from collections import Counter, defaultdict
 import copy
 from difflib import SequenceMatcher
 from functools import cached_property, lru_cache
-from itertools import combinations, pairwise
+from itertools import combinations, pairwise, takewhile
 from pathlib import Path
 import re
 from typing import NamedTuple
@@ -35,9 +35,13 @@ NOTHING = {'', *'-–—−․·・.‧∙⋅•ㆍ○◦*/~'}          # 0 대�
 SUBJECT = [('바른생활', '바른생활|바생'), ('슬기로운생활', '슬기로운생활|슬생'), ('즐거운생활', '즐거운생활|즐생'), ('안전한생활', '안전한생활'), ('국어', '국어'), ('도덕', '도덕'), ('사회', '사회'), ('수학', '수학'),
            ('과학', '과학'), ('실과', '실과'), ('체육', '체육'), ('음악', '음악'), ('미술', '미술'), ('영어', '영어'), ('자율', '자율'), ('동아리', '동아리'), ('진로', '진로활동')]
 SUM = re.compile(r'(?:계|합|합계|총계|총합|이수\s*시수|본교\s*시수)(?:\s*시수)?\s*$')          # 셈해서 적는 줄이나 열의 이름
+TOTAL = re.compile(r'(?:계|합|합계|총계|총합)(?:\s*시수)?\s*$')
 GAP = re.compile('증감|편차|증배|차이')
 BASE = re.compile('기준|법정|배당|국가')
 PLAN = re.compile('학년군|편성|본교|이수')          # 두 해를 더해 적는 열
+WEEKLY = re.compile(r'주당|주\s?시수')          # 한 주의 시수. 한 해의 시수를 넣지 않는다
+AREAS = ('자율', '동아리', '진로')
+WHOLE = '창의적체험활동'
 COMMON = re.compile(r'20\d\d|학년도|학년군|학년|학기|계획|예정|소계|합계|총계|총합|시수|시간|연간|편성|주당|이수|본교|기준|법정|배당|국가|증감|편차|교과군|교과|창의적체험활동|창체|구분|[계합군년순]|\d')
 SIDE, DOWN = ('옆',), ('위',)          # 왼쪽 칸이나 위 칸에 합친 자리
 
@@ -60,6 +64,11 @@ def kind(s):
     return hits[0] if len(hits) == 1 else '동아리' if '동아리' in hits else None
 
 
+def area(s):
+    """세 영역을 나누지 않고 '창의적 체험활동' 한 줄로 적은 이름인가"""
+    return bool(re.fullmatch('(?:창의적체험활동|창체)(?:시수|시간)?', plain(s)))
+
+
 def number(s):
     """칸에 적힌 수 하나. 수가 아니거나 둘이면 None"""
     s = s.strip()
@@ -76,11 +85,27 @@ def filled(s):
     return s.strip() not in NOTHING and number(s) is not None
 
 
+MARK = re.compile(r'\s*(?:(\d+(?:-\d+)+\.?)|(\d+)\.|(\d+)\)|(\(\d+\))|([가-하])\.|([가-하])\)|(\([가-하]\))|([①-⑳])|([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]))')
+
+
+def headings(above):
+    """표 위의 글 가운데 이 표의 제목들(가까운 것부터). 문장과 '※ …'는 빼고, 같은 꼴의 번호가 붙은 앞 제목도 뺀다. '사. 특수학급'의 표를 그 앞의 '바. 6학년'으로 읽지 않는다."""
+    out, seen = [], set()
+    for t in above:
+        if not t or len(t) > 70 or re.match(r'\s*[※*☞•-]', t) or re.search(r'(?:[다요]|[함음임됨])\.?\s*$', t):
+            continue
+        level = m.lastindex if (m := MARK.match(t)) else 0
+        if not level or level not in seen:
+            out.append(t)
+        seen.add(level)
+    return out
+
+
 class Grid:
     """표 하나를 행과 열로 본다. 합친 칸의 글은 그 칸이 덮는 모든 자리에서 보인다."""
 
     def __init__(self, name, cells, above=()):
-        self.name, self.cells, self.above = name, cells, [s for s in above if s]          # {(행, 열): (글, 행 수, 열 수)}, 표 바로 위의 글(가까운 것부터)
+        self.name, self.cells, self.above, self.titles = name, cells, [s for s in above if s], headings(above)          # {(행, 열): (글, 행 수, 열 수)}, 표 바로 위의 글(가까운 것부터), 그 가운데 이 표의 제목
         self.at = {(r+i, c+k): (r, c) for (r, c), (_, h, w) in cells.items() for i in range(h) for k in range(w)}
         self.height, self.width = 1+max((r for r, _ in self.at), default=-1), 1+max((c for _, c in self.at), default=-1)
         self.head = next((r for r in range(self.height) if sum(filled(s) and not re.fullmatch(r'20\d\d', s.strip()) for o in self.row(r) for s in [self.cells[o][0]]) > 1), self.height)          # 제목 줄의 수
@@ -128,6 +153,11 @@ class Grid:
         """그 줄에서 c열 제목에 딸린 칸"""
         return next((o for k in range(c, self.width) if self.lead[k] == c and (o := self.at.get((r, k))) and o[1] == k), None)
 
+    def role(self, r):
+        """그 줄이 기준이나 증감을 적은 줄인가. 교과마다, 학년마다 '기준 / 이수 / 증감'을 줄로 나눠 적기도 한다."""
+        own = (self.left(r, self.names) or [''])[0]
+        return '증감' if GAP.search(own) else '기준' if BASE.search(own) and not PLAN.search(own) else ''
+
     @cached_property
     def across(self):
         """교과 이름이 열의 제목에 있는 표인가"""
@@ -138,7 +168,10 @@ class Grid:
     def sums(self):
         """소계, 합계 줄"""
         named = {r: re.sub(r'\s', '', ' '.join(dict.fromkeys(self.cells[o][0].strip() for o in self.row(r) if o[1] < self.names))) for r in range(self.head, self.height)}
-        return [r for r, s in named.items() if SUM.search(s)]
+        if not self.across:
+            return [r for r, s in named.items() if SUM.search(s)]
+        whose = {r: read(s)[0] for r, s in named.items()}          # 교과가 열인 표의 '이수시수'는 더한 줄이 아니라 그 학년의 시수다. '5학년 | 계' 한 줄뿐이어도 그렇다
+        return [r for r, s in named.items() if TOTAL.search(s) and (not whose[r] or any(whose[a] == whose[r] and not self.role(a) for a in named if a < r))]
 
 
 def from_table(name, tbl, above=()):
@@ -226,7 +259,9 @@ def term(g, r, c):
     (own, high), left = g.ups(r, c), g.left(r, c)
     near = own[0] if own else ''
     grade, half, year = read(near)
-    if GAP.search(near) or BASE.search(near) or PLAN.search(near) and not grade and not half:
+    if GAP.search(near) or BASE.search(near) or PLAN.search(near) and not grade and not half or g.role(r) or any(map(WEEKLY.search, own)):
+        return None
+    if g.titles and (re.search('특수', g.titles[0]) or re.search('국가', g.titles[0]) and not re.search('본교|우리|편성|이수', g.titles[0])):          # 특수학급의 표, 국가 기준만 적은 표
         return None
     total = whole(near) and not half
     for s in [*own[1:], *left]:
@@ -235,7 +270,7 @@ def term(g, r, c):
     for s in high:
         a, _, y = read(s)
         grade, year = grade or a, year or y
-    for k, s in enumerate(g.above):
+    for k, s in enumerate(g.titles):
         a, b, y = read(s, True)
         year = year or (y if k == 0 or a and not grade else None)
         grade, half = grade or a, half or (b if k == 0 else None)
@@ -260,6 +295,8 @@ def hour(g, o):
     """그 칸의 시수가 누구의 것인가. 소계 줄이나 이름을 모르는 줄이면 None"""
     when, names = term(g, *o), g.over(*o)[:1] if g.across else g.left(*o)
     path = tuple(plain(s) for s in names if not common(s))
+    if not path and names and area(names[0]) and (g.across or any(plain(g.cells[q][0]) == plain(names[0]) and g.cells[q][1] == g.cells[o][1] for q in g.row(o[0]))):          # 세 영역으로 나누지 않은 창체 줄
+        path = (WHOLE,)
     if not when or not path:
         return None
     if SUM.search(plain(names[0])):          # '국어 | 1학기, 2학기, 계'처럼 교과 안에서 더한 줄은 그 교과의 계다
@@ -305,9 +342,18 @@ def columns_of(g):
     return out
 
 
+def time_of(g, c):
+    """열의 제목에 적힌 (학년, 해)"""
+    some = [read(s) for s in g.over(g.head, c)]
+    return next((a for a, _, _ in some if a), None), next((y for _, _, y in some if y), None)
+
+
 def parts(g, o, way):
     """칸 o를 그 셈으로 셀 때 더할 칸들. 그 줄 밖으로 걸친 칸이 있으면 None"""
     (r, c), h = o, g.cells[o][1]
+    if way[0] == '행':
+        cells = [(g.seat(r+up, c), k) for up, k in way[1]]
+        return cells if all(q for q, _ in cells) else None
     if way[0] in ('열', '차이'):
         rows = range(r, r+h)
         some = [a for a in rows if a not in g.sums] or rows          # 소계 줄까지 한 칸으로 합친 자리에서는 소계를 빼야 두 번 더하지 않는다
@@ -343,7 +389,8 @@ def rule(g, name, o, way):
 def ways_for(g, cols, c):
     """c열의 값을 셀 만한 셈법들(그럴듯한 것부터), 증감이면 딸린 합계 열, 제목만 보아도 그럴듯한 셈법의 수"""
     what, group = cols[c]
-    pick = lambda *kinds, near=False: [x for x in cols if x != c and cols[x][0] in kinds and (not near or cols[x][1] == group)]
+    mine_ = time_of(g, c) if what == '계' else (None, None)          # '5학년(2026) 소계'는 6학년 열을 더한 것이 아니다. 우연히 같은 수가 되기도 한다
+    pick = lambda *kinds, near=False: [x for x in cols if x != c and cols[x][0] in kinds and (not near or cols[x][1] == group) and not any(a and b and a != b for a, b in zip(mine_, time_of(g, x), strict=True))]
     if what == '증감':
         base, mine = pick('기준'), [x for x in pick('계', near=True) if x < c][-1:] if group else []
         if mine:
@@ -401,8 +448,15 @@ def learn(g):
             total = next(iter([x for x in cols if cols[x][0] == '계'][-1:]), None) if sum(cols[x][0] == '계' for x in cols) == 1 else None
         for o in targets if total is not None else ():          # 기준이 두 교과에 함께 적혀 셈을 찾지 못한 칸. 작년 표의 '계-증감'이 그 교과의 기준이므로 계가 바뀐 만큼 바뀐다
             cells = parts(g, o, ('차이', total))
-            if not any(x.ok for x in out[o]) and cells and g.cells[o][0].strip() and number(g.cells[o][0]) is not None and all(number(g.cells[q][0]) is not None for q, _ in cells) and any(filled(g.cells[q][0]) for q, _ in cells):
+            if not any(x.ok or near(x, {q: s for q, (s, _, _) in g.cells.items()}, o) for x in out[o]) and cells and g.cells[o][0].strip() and number(g.cells[o][0]) is not None and all(number(g.cells[q][0]) is not None for q, _ in cells) and any(filled(g.cells[q][0]) for q, _ in cells):
                 out[o].insert(0, Rule('증감', ('차이', total), cells, number(g.cells[o][0])-sum(number(g.cells[q][0]) for q, _ in cells), True))
+    for r in range(g.head, g.height):          # 기준과 이수를 위의 줄에 적은 증감 줄
+        if g.role(r) != '증감':
+            continue
+        above = list(takewhile(lambda a: g.role(a) != '증감', range(r-1, g.head-1, -1)))
+        base, plan = next((a for a in above if g.role(a) == '기준'), None), next((a for a in above if not g.role(a) and any(filled(g.cells[q][0]) for q in g.row(a) if q[1] >= g.names)), None)
+        if base is not None and plan is not None:
+            best('증감', [o for o in g.row(r) if o[0] == r and o[1] >= g.names], [('행', ((plan-r, 1), (base-r, -1)))], 1)
     for r in g.sums:
         best('줄의 합', [o for o in g.row(r) if o[0] == r and g.cells[o][1] == 1 and o[1] >= g.names], [('줄', w) for w in ('묶음', 2, 3, '전부')], 4)
     return {o: sorted(ways, key=lambda x: (not x.ok, x.name != '줄의 합')) for o, ways in out.items() if ways}
@@ -410,7 +464,7 @@ def learn(g):
 
 def spelled(value, g, o):
     """셈한 수를 그 열에서 적던 꼴로. +를 붙이는지, 0을 무엇으로 적는지, 쉼표를 찍는지"""
-    column = [g.cells[g.at[r, o[1]]][0].strip() for r in range(g.head, g.height) if (r, o[1]) in g.at]
+    column = [g.cells[q][0].strip() for r in range(g.head, g.height) if g.role(r) == g.role(o[0]) for q in (g.row(r) if g.role(r) else [g.at.get((r, o[1]))]) if q and q[1] >= g.names]          # 증감을 줄로 적은 표에서는 그 줄들의 꼴을 본다
     now = g.cells[o][0] if o in g.cells else ''
     if value == 0:
         zeros = Counter(s for s in column if s in NOTHING or s == '0')
@@ -446,10 +500,15 @@ def recount(g, given):
     odd = {o for o, some in rules.items() if not any(x.ok for x in some)}          # 작년 값이 어느 셈과도 맞지 않는 칸. 거기에 기댄 '계-증감'도 믿을 수 없다
     sure = lambda x: x.ok and not (x.way[0] == '차이' and any(q in odd for q, _ in x.cells))
     rules = {o: ways for o, some in rules.items() if (ways := [x for x in some if sure(x)] or [x for x in some if x.way[0] != '차이' and near(x, old, o)][:1])}
+    gaps = [o for r in range(g.head, g.height) for c, (what, _) in cols.items() if what == '증감' and (o := g.seat(r, c)) and o[0] == r]
+    void = {o for o in gaps if not old[o].strip() and o not in given and not any(x.ok for x in rules.get(o, [])) and any(q[0] == o[0] and cols.get(g.lead[q[1]], ('',))[0] in ('시수', '계', '군') for q in touched)} if any(filled(old[o]) for o in gaps) else set()          # 0이라 비워 두었는지 셈하지 않은 것인지 알 수 없는 증감. 거기에 기댄 합도 세지 못한다
+    blank = sorted(void)
+    while more := {o for o, ways in rules.items() if o not in void and o not in given and all(any(q in void for q, _ in x.cells) for x in ways)}:
+        void |= more
     for _ in range(12):
         again = False
         for o, ways in rules.items():
-            way = next((x for x in ways if any(q in touched for q, _ in x.cells)), None)
+            way = next((x for x in ways if any(q in touched for q, _ in x.cells) and not any(q in void for q, _ in x.cells)), None)
             if o in given or way is None or any(number(now[q]) is None for q, _ in way.cells):
                 continue
             value = way.more+sum(k*number(now[q]) for q, k in way.cells)
@@ -466,17 +525,26 @@ def recount(g, given):
         wrong.append(f'작년 표부터 셈과 달랐고 이번에 바뀔 일이 없어 그대로 둔 칸 {some_of(kept, 6)}')
     for o, ways in rules.items():
         for x in ways:
-            if x.ok and any(q in touched for q, _ in [*x.cells, (o, 1)]) and all(number(now[q]) is not None for q, _ in [*x.cells, (o, 1)]):
+            if x.ok and any(q in touched for q, _ in [*x.cells, (o, 1)]) and not any(q in void for q, _ in x.cells) and all(number(now[q]) is not None for q, _ in [*x.cells, (o, 1)]):
                 value = x.more+sum(k*number(now[q]) for q, k in x.cells)
                 if abs(number(now[o])-value) > .01:
                     wrong.append(f"{o[0]},{o[1]} '{now[o].strip()}': {x.name}으로 세면 {value:g} ({' '.join(f'{q[0]},{q[1]}={now[q].strip() or 0}' for q, _ in x.cells[:6])})")
                     break
     stale = {}
-    counted = lambda o: any(all(number(now[q]) is not None and q not in stale for q, _ in x.cells) for x in rules.get(o, []))
+    counted = lambda o: any(all(number(now[q]) is not None and q not in stale and q not in void for q, _ in x.cells) for x in rules.get(o, []))
     while more := [o for o in sorted(g.cells) if o[0] >= g.head and o[1] >= g.names and o not in {*given, *stale} and old[o].strip() and number(old[o]) is not None and not counted(o) and leans(g, cols, o, touched)]:          # 다시 세지 못한 칸에 딸린 칸도 다시 세지 못한 것이다
         stale.update({o: f"{o[0]},{o[1]} '{old[o].strip()}'" for o in more})
         touched.update(more)
+    if blank:
+        wrong.append(f'증감이 비어 있어 그대로 둔 칸 {some_of([f"{r},{c}" for r, c in blank], 12)}. 0이라 비워 둔 것이면 시수가 바뀌었으니 다시 적으세요')
     return {o: s for o, s in now.items() if s != old[o] and o not in given}, list(dict.fromkeys(wrong)), [stale[o] for o in sorted(stale)]
+
+
+def dark(g, seen):
+    """수가 적혀 있는데 무슨 시수인지, 어떻게 셈한 것인지 읽지 못한 칸. 기준 시수는 바뀌지 않으므로 뺀다. seen은 읽은 칸들이다."""
+    cols = columns_of(g)
+    return [f"{r},{c} '{' '.join(s.split())[:8]}'({(g.left(r, c) or g.over(r, c) or [''])[0][:10]})" for (r, c), (s, _, _) in sorted(g.cells.items())
+            if r >= g.head and c >= g.names and filled(s) and (r, c) not in seen and g.role(r) != '기준' and cols.get(g.lead[c], ('',))[0] != '기준' and not any(BASE.search(w) and not PLAN.search(w) for w in g.over(r, c)[:1])]
 
 
 def near(way, old, o):
@@ -519,10 +587,18 @@ def match(a):
             if len({number(h.text) for h, _ in hits}) > 1:
                 twice.append(f'{hits[0][1]}의 {hits[0][0].text}을(를) 쓰고 '+', '.join(f'{w}의 {h.text}' for h, w in hits[1:] if number(h.text) != number(hits[0][0].text))+'은(는) 쓰지 않았습니다')
             return hits
+        def areas(half):          # 자료가 창체를 세 영역으로 나눠 적었으면 더한다
+            some = [[t for t in shelf[year, x.grade, half] if kind(t[0].path[0]) == name] for name in AREAS]
+            return (sum(number(hits[0][0].text) for hits in some), [t for hits in some for t in hits]) if all(len(hits) == 1 for hits in some) else None
+
         if hits := one(x.half):
             return number(hits[0][0].text), hits
+        if x.path == (WHOLE,) and (got := areas(x.half)):
+            return got
         if x.half == '계' and (first := one(1)) and (second := one(2)):
             return number(first[0][0].text)+number(second[0][0].text), [*first, *second]
+        if x.half == '계' and x.path == (WHOLE,) and (first := areas(1)) and (second := areas(2)):
+            return first[0]+second[0], [*first[1], *second[1]]
         return None
 
     for name, tbl, above in tables_in(book):
@@ -535,11 +611,19 @@ def match(a):
         for x in mine:
             for n, name_ in ((1, x.path[0]), (2, kind(x.path[0]))):
                 paths[x.year, x.grade, x.half, n, name_].add(x.path)
-        put, lack, later, some, sizes, words = {}, [], [], set(), [], []
+        put, lack, later, some, sizes, words, wild = {}, [], [], set(), [], [], []
+        when = defaultdict(set)
+        for x in mine:
+            when[x.grade].add(x.year)
+        cohort = {k for k, some_ in when.items() if len(some_-{None}) > 1 and not any(read(s)[0] for x in mine if x.grade == k for s in g.over(*x.cell))}          # '2학년' 표에 두 학년도를 나란히 적었다. 앞 해의 칸은 그 아이들이 1학년일 때의 것이기도 하다
         took = set()
         for x in mine:
             year = '작년' if x.year == a.year-1 else x.year or a.year
             if year != '작년' and year < a.year-1:
+                continue
+            if x.grade in cohort and x.year != max(when[x.grade]-{None}):
+                if filled(x.text):
+                    lack.append(f"{x.cell[0]},{x.cell[1]}({x.year}학년도 {x.path[0]}. 몇 학년 때의 시수인지 표만 보고는 알 수 없음)")
                 continue
             got = look(year, x, lambda n, x=x: len(paths[x.year, x.grade, x.half, n, x.path[0] if n == 1 else kind(x.path[0])]) == 1) or (look(a.year-1, x, lambda n: True) if year == '작년' else None)
             if got is None:
@@ -553,26 +637,33 @@ def match(a):
             some.add(kind(x.path[0]) or x.path[0])
             if value and number(x.text):
                 sizes.append(value/number(x.text))
+            if (was := number(x.text)) and not was/2-17 <= value <= 2*was+17 or not was and value > 102:          # 다른 것을 적은 칸을 시수로 잘못 읽었을 수 있다
+                wild.append(f"{x.cell[0]},{x.cell[1]} '{x.text}' → {value:g}({x.path[0]})")
+                continue
             took |= {(h, w) for h, w in hits}
             if value != number(x.text):
                 put[f'{x.cell[0]},{x.cell[1]}'] = spelled(value, g, x.cell)
         title = f"[{name}] {(above or [''])[0][:40]}"
+        if not mine and any(map(WEEKLY.search, [*above[:1], *(g.cells[o][0] for r in range(g.head) for o in g.row(r))])) and len({k for o in g.cells if (k := kind(g.cells[o][0]))}) > 2:
+            print(f'{title}: 주당 시수를 적은 표라 건드리지 않았습니다.')
+            continue
         if len(words) > len(sizes):
             print(f'{title}: 수가 아니라 글이 적힌 칸이 많습니다(시간표나 배정표로 보입니다). 건드리지 않았습니다.')
             continue
-        if put and (len(some) < 3 or sizes and not .6 < sorted(sizes)[len(sizes)//2] < 1.7):          # 주당 시수나 시간표, 전담 배정표다
-            print(f"{title}: 이름이 맞는 칸이 {len(put)}개 있지만 "+('교과가 셋이 안 됩니다' if len(some) < 3 else '값의 크기가 다릅니다(주당 시수나 시간표로 보입니다)')+'. 건드리지 않았습니다.')
+        if (put or wild) and (len(some) < 3 or sizes and not .6 < sorted(sizes)[len(sizes)//2] < 1.7):          # 주당 시수나 시간표, 전담 배정표다
+            print(f"{title}: 이름이 맞는 칸이 {len(put)+len(wild)}개 있지만 "+('교과가 셋이 안 됩니다' if len(some) < 3 else '값의 크기가 다릅니다(주당 시수나 시간표로 보입니다)')+'. 건드리지 않았습니다.')
             continue
         used |= took
+        blind = dark(g, {*rules, *(x.cell for x in mine)}) if put else []
         behind += sum(x.year == a.year-1 for x in mine) if not any(x.year in (None, a.year) for x in mine) else 0
-        rest = (f'. 수가 둘이거나 글이 섞여 넣지 못한 칸 {len(words)}개: {some_of(words, 4)}' if words else '')+(f'. 자료에 없어 작년 값 그대로 두는 칸 {len(lack)}개: {some_of(lack, 6)}' if lack else '')+(f'. {a.year+1}학년도 칸도 {len(later)}개가 자료에 없어 작년 값 그대로입니다: {some_of(later, 3)}' if later else '')
+        rest = (f". 작년 값과 크게 달라 넣지 않은 칸 {len(wild)}개: {some_of(wild)}. 맞는 값이면 채우기 목록의 '값'에 더하세요" if wild else '')+(f'. 무엇인지 읽지 못해 작년 값 그대로 두는 수 {len(blind)}개: {some_of(blind)}' if blind else '')+(f'. 수가 둘이거나 글이 섞여 넣지 못한 칸 {len(words)}개: {some_of(words, 4)}' if words else '')+(f'. 자료에 없어 작년 값 그대로 두는 칸 {len(lack)}개: {some_of(lack, 6)}' if lack else '')+(f'. {a.year+1}학년도 칸도 {len(later)}개가 자료에 없어 작년 값 그대로입니다: {some_of(later, 3)}' if later else '')
         now = [x for x in mine if x.year in (None, a.year) and x.half != '계' and filled(x.text)]
         fresh = sum(got[0] for x in now if (got := look(a.year, x, lambda n, x=x: len(paths[x.year, x.grade, x.half, n, x.path[0] if n == 1 else kind(x.path[0])]) == 1)))
         if put and abs(fresh-(was := sum(number(x.text) for x in now))) >= 10:
             whole_[name] = f"{'·'.join(map(str, sorted({x.grade for x in now})))}학년 {fresh:g}(작년 {was:g})"
-        if put or words:
+        if put or words or wild:
             if put:
-                jobs.append({'표': name, '값': put, '왜': Path(a.match).name})
+                jobs.append({'표': name, '값': put, '왜': Path(a.match).name, **({'남은것': left_} if (left_ := [*(['작년 값과 크게 달라 넣지 않은 칸 '+some_of(wild, 6)] if wild else []), *(['무엇인지 읽지 못해 작년 값 그대로 둔 수 '+some_of(blind, 6)] if blind else []), *(['자료에 없어 작년 값 그대로 둔 칸 '+some_of(lack, 6)] if lack else [])]) else {})})
             print(f'{title}: 바뀔 칸 {len(put)}개{rest}')
         elif len(lack)+len(later) > 5 and len({k for x in mine if (k := kind(x.path[0]))}) > 2:
             print(f'{title}: 맞는 자료가 없어 그대로 둡니다. {some_of(lack or later, 4)}')
@@ -767,24 +858,25 @@ class Rows:
         rules, cols = learn(g), columns_of(g)
         now = lambda: Grid(self.at, {**{o: x for o, x in g.cells.items() if o[0] < self.head}, **framed(self.new, self.head)})
         wrong, stale, changed = [], {}, {n for n in range(len(self.new)) if any(isinstance(s, str) and ((n, c) not in self.kept) and (n not in self.mates or s != self.old[self.mates[n]][c]) for c, s in enumerate(self.new[n]))}
+        counted = [(n, c, (self.head+n, c), (self.head+m, c)) for (n, c), m in self.kept.items() if (self.head+m, c) in g.cells and isinstance(self.new[n][c], str) and number(g.cells[self.head+m, c][0]) is not None
+                   and c >= g.names and (self.head+m in g.sums or cols.get(g.lead[c], ('',))[0] in ('계', '군', '증감'))]
+        ways = {was: next((x for x in rules.get(was, []) if x.ok), (rules.get(was) or [None])[0]) for *_, was in counted}
+
+        def cells_for(new, o, was):
+            cells = parts(new, o, ways[was].way) if ways[was] else None
+            return cells if cells and all(number(new.cells[q][0]) is not None for q, _ in cells) else None
+
+        new, was_ = now(), {q: s for q, (s, _, _) in g.cells.items()}
+        while more := {o: f"{o[0]},{o[1]} '{self.new[n][c].strip()}'" for n, c, o, was in counted if o not in stale and (          # 셀 수 없는 칸과, 거기에 기댄 칸
+                changed & ({*range(n)} if was[0] in g.sums else {n}) if (cells := cells_for(new, o, was)) is None else not ways[was].ok and not near(ways[was], was_, was) or any(q in stale for q, _ in cells))}:
+            stale.update(more)
         for _ in range(12):
             again, new = False, now()
-            for (n, c), m in self.kept.items():
-                o, was = (self.head+n, c), (self.head+m, c)
-                if was not in g.cells or not isinstance(self.new[n][c], str) or number(g.cells[was][0]) is None or c < g.names or not (self.head+m in g.sums or cols.get(g.lead[c], ('',))[0] in ('계', '군', '증감')):
+            for n, c, o, was in counted:
+                if o in stale or (cells := cells_for(new, o, was)) is None:
                     continue
-                ways = rules.get(was, [])
-                way = next((x for x in ways if x.ok), ways[0] if ways else None)
-                value = None
-                if way and (cells := parts(new, o, way.way)) and all(number(new.cells[q][0]) is not None for q, _ in cells):
-                    value = way.more+sum(k*number(new.cells[q][0]) for q, k in cells)
-                if value is None:
-                    if changed & ({*range(n)} if self.head+m in g.sums else {n}):
-                        stale[o] = f"{o[0]},{o[1]} '{self.new[n][c].strip()}'"
-                    continue
-                if not way.ok and not near(way, {q: s for q, (s, _, _) in g.cells.items()}, was):
-                    stale[o] = f"{o[0]},{o[1]} '{self.new[n][c].strip()}'"
-                    continue
+                way = ways[was]
+                value = way.more+sum(k*number(new.cells[q][0]) for q, k in cells)
                 if abs((number(self.new[n][c]) or 0)-value) > .01:
                     if not way.ok:
                         wrong.append(f"{o[0]},{o[1]} '{self.new[n][c].strip()}' → '{value:g}': 작년 표에서도 셈과 맞지 않던 칸입니다. 셈한 값을 적었으니 맞는지 보세요")
@@ -801,7 +893,7 @@ class Rows:
             way = next((x for x in rules.get((m, c), []) if x.ok and x.way[0] != '차이'), None)
             if way and (cells := parts(new, o, way.way)) and all(number(new.cells[q][0]) is not None for q, _ in cells) and abs(number(new.cells[o][0])-sum(k*number(new.cells[q][0]) for q, k in cells)) > .01:
                 wrong.append(f"{o[0]},{o[1]} '{new.cells[o][0].strip()}': {way.name}으로 세면 {sum(k*number(new.cells[q][0]) for q, k in cells):g}")
-        return list(dict.fromkeys(wrong)), [*stale.values()]
+        return list(dict.fromkeys(wrong)), [stale[o] for o in sorted(stale)]
 
     def build(self, tbl):
         """표의 줄과 칸을 새 꼴로 짠다. 고쳐 쓰는 칸에는 옛 글이 남아 있고, 본떠 만든 칸은 비어 있다. {칸: 새 글} 가운데 지금과 다른 것을 돌려준다."""
@@ -813,7 +905,7 @@ class Rows:
             near = max((self.mates[k] for k in self.mates if k < n), default=0)
             like[n] = self.mates[n] if n in self.mates else min((m for m, x in enumerate(self.old) if self.look(x) == self.look(row)), key=lambda m: (abs(m-near), m))
         self.like = like
-        ends = lambda o, h: o[0]+h == len(self.old)          # 표의 마지막 줄까지 닿는 칸
+        edge = lambda o, h: (o[0] == 0, o[0]+h == len(self.old))          # 표의 첫 줄에서 시작하는 칸인가, 마지막 줄까지 닿는 칸인가
         free, made, fixes = {o: tc for o, tc in grid.items() if o[0] >= head}, defaultdict(list), {}
         chosen = {}
         for (n, c), (s, h, w) in want.items():          # 옛 칸을 그대로 쓸 자리부터 정한다
@@ -836,8 +928,8 @@ class Rows:
                         f.getparent().getparent().remove(f.getparent())
                 set_cell(tc, '')
                 tc.set('header', '0')
-            if ends((was[0]-head, c), self.g.cells[was][1]) != (n+h == len(self.new)):          # 마지막 줄의 굵은 아래 테두리는 마지막 줄에만
-                other = min((o for o, x in grid.items() if o[0] >= head and o[1] == c and span(x, 'colSpan') == w and ends((o[0]-head, c), self.g.cells[o][1]) == (n+h == len(self.new))), key=lambda o: abs(o[0]-was[0]), default=None)
+            if edge((was[0]-head, c), self.g.cells[was][1]) != (now_ := (n == 0, n+h == len(self.new))):          # 제목 바로 아래의 두 줄 선과 마지막 줄의 굵은 선은 그 자리에만
+                other = min((o for o, x in grid.items() if o[0] >= head and o[1] == c and span(x, 'colSpan') == w and edge((o[0]-head, c), self.g.cells[o][1]) == now_), key=lambda o: abs(o[0]-was[0]), default=None)
                 if other:
                     tc.set('borderFillIDRef', self.borders.setdefault(other, grid[other].get('borderFillIDRef')))
             tc.find(P+'cellAddr').set('rowAddr', str(head+n))
@@ -936,7 +1028,7 @@ def fill(book, jobs, base, own, color):
         fixes.extend({'작업': '칸', '위치': f'{name}:{r},{c}', '지금': '', '바꿀': s, '갈래': '학교', '왜': reasons[name] or '받은 자료', '확인': '승인', '사업': ''} for (r, c), s in changed.items())
 
     def log(name, did, wrong, stale):
-        left = [*wrong, *([f'다시 세지 못해 작년 값이 남은 합계나 증감 {some_of(stale)}'] if stale else []), *(f'{y}학년도 칸 {n}개는 작년 값 그대로' for y, n in sorted(untouched(tables[name][1], Grid(name, wanted[name], tables[name][1].above)).items()))]
+        left = [*(w for j in jobs if j['표'] == name for w in j.get('남은것') or []), *wrong, *([f'다시 세지 못해 작년 값이 남은 합계나 증감 {some_of(stale)}'] if stale else []), *(f'{y}학년도 칸 {n}개는 작년 값 그대로' for y, n in sorted(untouched(tables[name][1], Grid(name, wanted[name], tables[name][1].above)).items()))]
         done.append({'표': (tables[name][1].above or [''])[0][:60], '주소': name, '자료': reasons[name] or '받은 자료', '한 일': did, '남은 것': '\n'.join(left)})
         return ''.join(f"\n      {x}입니다. 새 계획으로 읽히지 않게 선생님께 알리세요." for x in left if x.endswith('그대로'))
 

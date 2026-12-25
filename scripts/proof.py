@@ -52,8 +52,9 @@ ASIDE = re.compile(r'\d+\s?[가-힣]{1,2}(?![가-힣])|학년도|일시|날짜|�
 CIVIC = re.compile(r'(?<!모의)(?<!모의\s)(?:지방|대통령|국회의원|교육감|공직|전국\s?동시)\s?선거(?!법)')      # 나라에서 치르는 선거. 해마다 있지 않고 날짜도 그때마다 다르다
 POLLS = re.compile(r'선거일(?![정시])|보궐\s?선거|총선|대선(?![가-힣])|사전\s?투표'), re.compile('학생|어린이|전교|학급|임원|회장|반장|자치|대의원|대표|학부모|위원|동아리')      # 어느 선거인지 적지 않은 말과, 학교 안의 선거임을 알려 주는 말
 FIXED = re.compile(r'입학식|개학|방학식|종업식|졸업식|시업식|재량휴업|방학\s*[:(]?\s*\d')      # 학사일정이 정하는 날
-SOLAR = {(1, 1), (3, 1), (5, 5), (6, 6), (7, 17), (8, 15), (10, 3), (10, 9), (12, 25)}      # 날짜가 늘 같은 공휴일
-SHIFTED = {(3, 1), (5, 5), (7, 17), (8, 15), (10, 3), (10, 9), (12, 25)}      # 토·일요일과 겹치면 다음 월요일이 쉬는 날이 되는 공휴일
+SOLAR = {(1, 1), (3, 1), (5, 1), (5, 5), (6, 6), (7, 17), (8, 15), (10, 3), (10, 9), (12, 25)}      # 날짜가 늘 같은 공휴일
+SHIFTED = {(3, 1), (5, 1), (5, 5), (7, 17), (8, 15), (10, 3), (10, 9), (12, 25)}      # 토·일요일과 겹치면 다음 월요일이 쉬는 날이 되는 공휴일
+LUNAR = {dt.date(y, *map(int, w.split('.'))) for y, days in ((2026, '2.16 2.17 2.18 5.24 5.25 9.24 9.25 9.26'), (2027, '2.6 2.7 2.8 2.9 5.13 9.14 9.15 9.16'), (2028, '1.26 1.27 1.28 5.2 10.2 10.3 10.4 10.5')) for w in days.split()}      # 설날, 부처님오신날, 추석과 그 대체공휴일
 WON = '천원|천 원|백만원|백만 원|만원|만 원|원|%'
 MONEY = re.compile(rf'\s*=?\s*(\d[\d,]*(?:\.\d+)?)\s*({WON})?\s*')
 TERM = re.compile(rf'^\s*(?:[^\d=]*?)(\d[\d,.]*)\s*({WON})?')
@@ -164,16 +165,19 @@ def civic(words, line):
 
 
 def known_holiday(day):
-    """날짜가 늘 같은 공휴일과 그 대체공휴일. 음력 명절과 그 대체공휴일은 휴업일로 받는다."""
-    if (day.month, day.day) == (7, 17):
-        return day.year > 2025          # 제헌절은 2026년부터 다시 쉰다
+    """공휴일과 그 대체공휴일. 음력 명절은 2028년까지만 안다. 그 뒤의 것은 휴업일로 받는다."""
+    if (day.month, day.day) in ((5, 1), (7, 17)):
+        return day.year > 2025          # 노동절과 제헌절은 2026년부터 공휴일이다
     before = [day-dt.timedelta(k) for k in (1, 2)]
-    return (day.month, day.day) in SOLAR or day.weekday() == 0 and any((z.month, z.day) in SHIFTED and known_holiday(z) for z in before)
+    return day in LUNAR or (day.month, day.day) in SOLAR or day.weekday() == 0 and any((z.month, z.day) in SHIFTED and known_holiday(z) for z in before)
 
 
-def month_end(day):
-    """말일인가. 2월 28일은 윤년에도 말일로 본다."""
-    return (day+dt.timedelta(1)).day == 1 or (day.month, day.day) == (2, 28)
+LEAP = '윤년이라 2월의 말일은 29일이다'
+
+
+def month_end(day, strict=False):
+    """말일인가. strict가 아니면 2월 28일은 윤년에도 말일로 적은 것으로 본다."""
+    return (day+dt.timedelta(1)).day == 1 or not strict and (day.month, day.day) == (2, 28)
 
 
 def dated(s, m, line):
@@ -249,9 +253,13 @@ def judge(s, line, year, holiday, said=''):
         if WEEK[day.weekday()] != x['요일']:
             before, after = (real_day(year, day.year+k, x['월'], x['일']) for k in (-1, 1))
             same = [n for n, z in (('작년', before), ('이듬해', after)) if z and WEEK[z.weekday()] == x['요일']]
+            early = real_day(year, year, x['월'], x['일']) if x['월'] < 3 and not x['적은해'] and '작년' not in same else None          # 학부모회 구성이나 새 학년 준비처럼 학년도가 시작하기 전의 2월
+            early = early if early and (z := real_day(year-1, year-1, x['월'], x['일'])) and WEEK[z.weekday()] == x['요일'] else None
             x['까닭'] = f"{x['월']}월 {x['일']}일은 {WEEK[day.weekday()]}요일"
             if (x['월'], x['일']) in SOLAR or x not in ranged and pinned(x):
                 x['판정'] = '요일 고침'         # 날짜가 정해진 날
+            elif early:
+                x.update(판정='날짜 고침', 연=year, 새날=near(early, x['요일']), 까닭=f"요일이 학년도가 시작하기 전의 {x['월']}월과 맞던 날짜다. {year}년 달력에 맞춰 같은 요일로 옮긴다")
             elif '작년' in same:
                 x.update(판정='날짜 고침', 새날=near(day, x['요일']))
                 x['까닭'] += ', 새 학년도 달력에 맞춰 같은 요일로 옮긴다'
@@ -278,6 +286,8 @@ def judge(s, line, year, holiday, said=''):
                 for x, d in ((a, week[0]), (b, week[-1])) if len(week) > 1 else ():
                     if d != x['새날']:
                         x.update(새날=d, 판정='날짜 고침', 까닭=x['까닭']+f", 그 주의 {x['요일']}요일은 쉬는 날")
+            if b['새날'].month == 2 and b['새날'].day == 28 and not month_end(b['새날'], True) and (whole or (b['새날']-a['새날']).days > 45):
+                b.update(판정='날짜 고침', 새날=b['새날']+dt.timedelta(1), 까닭=LEAP)
             if a['새날'] > b['새날']:
                 for x in (a, b):
                     x.update(판정='물음', 까닭=x['까닭'] or '기간의 처음이 끝보다 늦다')
@@ -290,7 +300,7 @@ def judge(s, line, year, holiday, said=''):
             x.update(판정='물음', 까닭=f"{x['까닭'].split(',')[0]}, {VOTE}")
         elif x['판정'] != '맞음' and (FIXED.search(line) or MOVING.search(x['말']) or red and x['판정'] == '날짜 고침' or away):       # 쉬는 날은 요일로 옮길 수 없다
             x.update(판정='물음', 까닭=x['까닭']+', 학사일정에서 확인')
-        elif holiday(x['새날']) and not red and not x.get('통째'):
+        elif holiday(x['새날']) and not red and not x.get('통째') and not (x['판정'] == '요일 고침' and x not in ranged and pinned(x)):          # 개교기념일은 쉬는 날이어도 그날이다
             x.update(판정='물음', 까닭=(x['까닭']+', ' if x['까닭'] else '')+f"{x['새날'].month}월 {x['새날'].day}일은 쉬는 날")
     for m in BARE.finditer(s):
         if not dated(s, m, line):
@@ -307,6 +317,8 @@ def judge(s, line, year, holiday, said=''):
         whole = a.weekday() == 0 and (b-a).days == 4 or week or a.day == 1 and month_end(b)
         why = ('기간의 처음이 끝보다 늦다' if a > b else '' if whole or (b-a).days > 45 or RED.search(words.get(m.group(), line)) else
                '요일이 없는 기간의 처음이나 끝이 쉬는 날' if any(z.weekday() > 4 or holiday(z) for z in (a, b)) else '')
+        if not why and b.month == 2 and b.day == 28 and not month_end(b, True) and (whole or (b-a).days > 45):
+            found.append(dict(처음=m.start(), 끝=m.end(), 판정='날짜 고침', 까닭=LEAP, 월=2, 일=28, 월자리=m.span(5) if m[5] else None, 일자리=m.span(6), 새날=b+dt.timedelta(1)))
         if not why:
             continue
         ago = 2 if is_week(real_day(year-2, None, int(last[k]), int(last[k+1])) for k in (0, 2)) else 1            # 작년에 고치지 않아 재작년 날짜가 남은 것도 있다
@@ -316,7 +328,7 @@ def judge(s, line, year, holiday, said=''):
         elif all(was) and why.startswith('요일이 없는') and not (FIXED.search(line) or MOVING.search(words.get(m.group(), line))):
             new = [z+dt.timedelta(364*ago) for z in was]
             if in_weeks(was) and not any(map(holiday, new)) and all(year <= z.year <= year+1 for z in new):          # 월요일에 시작해 금요일에 끝났으면 올해도 그 주로 옮긴다
-                found += [dict(처음=m.start(), 끝=m.end(), 판정='날짜 고침', 까닭=f"{'작년' if ago == 1 else '재작년'}에 월요일부터 금요일까지였던 {'한 주' if is_week(was) else '기간'}", 월=int(m[k] or m[2]), 일=int(m[k+1]), 월자리=m.span(k) if m[k] else None, 일자리=m.span(k+1), 새날=z) for k, z in zip((2, 5), new, strict=True)]
+                found += [dict(처음=m.start(), 끝=m.end(), 판정='날짜 고침', 까닭=f"{'작년' if ago == 1 else '재작년'}에 월요일부터 금요일까지였던 {'한 주' if is_week(was) else '기간이'}라 같은 요일로 옮긴다. 학사일정이 나오면 다시 본다", 월=int(m[k] or m[2]), 일=int(m[k+1]), 월자리=m.span(k) if m[k] else None, 일자리=m.span(k+1), 새날=z) for k, z in zip((2, 5), new, strict=True)]
                 continue
             why += f". 작년과 같은 요일로 옮기면 {new[0].month}. {new[0].day}.~{new[1].month}. {new[1].day}."
         found.append(dict(처음=m.start(), 끝=m.end(), 판정='물음', 까닭=why))
@@ -384,13 +396,18 @@ def dates(book, year, holiday, where):
             found = sorted(judge(s, line, year, holiday, said), key=lambda x: x['처음'])          # 요일 없는 기간은 뒤에 붙어 오므로 적힌 차례로 놓는다
             fixes, edits = [x for x in found if '고침' in x['판정']], []
             wide = '02' if re.search(r'(?<![\d.,:])0\d\s?[.월/]|[.월/]\s?0\d(?![\d:])', s) else ''          # '09.04.'처럼 두 자리로 맞춰 적은 날짜면 새 날짜도 그렇게
-            for x in fixes:
+            lead = None          # 앞에 달을 적은 날짜. 기간의 끝날은 '6. 1.~5.'처럼 달을 줄여 적기도 한다
+            for x in found:
+                lead, before = x if x.get('월자리') else lead, lead
+                if x not in fixes:
+                    continue
                 if x['판정'] == '요일 고침':
                     edits.append((x['요일자리'], WEEK[x['새날'].weekday()]))
                     continue
                 if x['월자리'] and x['새날'].month != x['월']:
                     edits.append((x['월자리'], f"{x['새날'].month:{wide}}"))
-                gone = '' if x['월자리'] or x['새날'].month == x['월'] else f"{x['새날'].month:{wide}}."
+                shown = x['월'] if x['월자리'] or not before else before['새날'].month if before in fixes else before['월']          # 고친 뒤에 줄여 적은 날의 달로 읽힐 달
+                gone = '' if x['월자리'] or x['새날'].month == shown else f"{x['새날'].month:{wide}}{s[before['월자리'][1]:before['일자리'][0]] if before else '.'}"
                 if x['월자리'] is None or (x['새날'].month, x['새날'].day) != (x['월'], x['일']):
                     edits.append((x['일자리'], f"{gone}{x['새날'].day:{wide}}"))
                 if x.get('요일') and WEEK[x['새날'].weekday()] != x['요일']:
@@ -764,7 +781,7 @@ def main(argv=None):
         print(f'── 번호가 되풀이되거나 건너뛰는 곳 {len(off)}곳. 원본부터 그런 것이다. 부서에 알려 한글에서 고친다')
         print('\n'.join(f"[{where}] '{was}' 다음에 '{now}'" for where, was, now in off[:20])+f'\n  … 외 {len(off)-20}곳'*(len(off) > 20))
     if not a.off and not a.no_dates:
-        print('방학, 재량휴업일, 음력 명절과 그 대체공휴일에 잡힌 일정은 --off로 휴업일을 주면 함께 찾습니다.')
+        print('방학과 재량휴업일에 잡힌 일정은 --off로 휴업일을 주면 함께 찾습니다. 공휴일과 대체공휴일은 도구가 압니다(음력 명절은 2028년까지).')
     if a.add:
         import table as sheet          # table.py가 이 파일을 부르므로 여기서 부른다
         table = {'고침': []} if new_file else load_table(a.add)

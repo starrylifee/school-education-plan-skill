@@ -6,7 +6,7 @@
   python table.py 사업표.json --marks 사업표.xlsx                 엑셀의 '확인'과 '답', 고쳐 주신 '바꿀 글'과 '새 부서'를 사업표.json에 옮긴다. 옮기지 않은 것은 알린다
   python table.py 사업표.json --ok 전부 --no 고침3,사업1-2-3-1      말로 들은 승인과 제외를 적는다. '꼭', '고침3-9'도 된다. 번호는 엑셀의 순번이다
                                                                 '전부', '꼭', 범위는 이미 제외한 것을 뒤집지 않는다. '정할것3'은 그 물음을 추천대로 정한 것이다
-  python table.py 사업표.json --sure 고침12,정할것3                 짝이나 답과 어긋난다고 알린 것을, 선생님께 다시 여쭈어 그대로 하기로 하셨을 때
+  python table.py 사업표.json --sure 고침12,정할것3                 풀어 적으신 답(정할것3)을 읽고 고침을 맞췄을 때. 짝이 어긋난다고 알린 고침(고침12)을, 다시 여쭈어 그대로 하기로 하셨을 때
   python table.py 사업표.json --merge 판정/*.json                  나눠서 적은 판정을 사업표에 합친다
   python table.py 사업표.json --left 주요업무.pdf 교무기획부          그 부서 사업에 이은 과제에서 고침, 참고, 정할것 어디에도 쓰지 않은 항목. 부서를 비우면 모두
   python table.py 사업표.json --codes 계획서.hwpx                  앞쪽 표에 적힌 교육청 과제 번호를 사업에 이은 과제로 바꾸는 고침을 넣는다
@@ -125,6 +125,7 @@ def read_pdf(path):
         pages.dues += review.dues((n, s) for s in rows)
         pages.hours += [(n, s) for s in rows if HOURS.search(s) and TOPIC.search(s) and not STAFF.search(s) and '경감' not in s]
         pages.items += [(n, s) for s in (review.itemized(page.split('\n')) if not ours else (s for s in page.split('\n') if s.startswith('– ')))]          # 기준표는 한 줄이 한 항목이다. 이어 붙이면 다음 과제의 제목이 딸려 온다
+    pages.kinds = kinds_of(path)
     if ours:          # 기준표에는 갈래가 적혀 있다. '반드시'나 '연 2회' 같은 말이 없어도 의무는 의무다
         pages.musts = [(i['쪽'], f"– {i['글']}", str(i.get('대상') or ''), i.get('찾을말') or []) for x in load_json(policy(path))['과제'] for i in x['항목'] if i.get('갈래') == '의무' and names.get(x['번호'])]
     return pages, names
@@ -261,7 +262,7 @@ def verify(table, book, pages, tasks):
     early = review.denied(table, book)+review.pictured(table, book)+review.long_copies(table, book)+review.repeated(table, book)+review.twin_rows(table, book)+review.splits_pair(fixes, book)
     red, blue = (old_marks(book.sections.values(), book.head, color) for color in ('빨간', '파란'))
     if red > 20 and blue*3 < red:
-        early.append(f"계획서에 원래 빨간 글씨가 {red}곳 있습니다. 반영할 때 --color 파란을 붙여야 바뀐 글이 가려집니다. again.py에도 붙입니다.")
+        early.append(f"계획서에 원래 빨간 글씨가 {red}곳 있습니다. 반영할 때 --color 파란을 붙여야 바뀐 글이 가려집니다. again.py에도 붙입니다."+f" 원래 파란 글씨도 {blue}곳 있으니, 부서에는 '바뀐 내용.xlsx'와 함께 보라고 알리세요."*(blue > 5))
     ruler, over, record = Ruler(book), {}, {}
     serial = review.serials(book)
     was, rows_in_order, marks = ruler.programs(book, [*table['사업'], *fronts(book, table.get('부서', []), table['사업'])]), review.code_order(book), review.uneven(book)
@@ -276,7 +277,7 @@ def verify(table, book, pages, tasks):
         look += review.out_of_order(rows_in_order, review.code_order(book), origin)+review.renumbered(book, marks, origin, fixes)+review.unserial(serial, review.serials(book), origin)
     except Problem as e:
         stop.append(str(e).strip())
-    look += early+named+too_long(over)+too_much(table)+joints+loose_ends(table)+odd_sentences(table, book, origin)+unused_news(table, pages, tasks)+review.called_new([*((tag(r), r) for r in table.get('고침', [])), *((f'정할것 {n}', q) for n, q in numbered(table, '정할것'))], pages)+baseless(table)+addressed(table)+after_refusal(table)+against(table)+swayed(table)+unwritten(table)+unread_cells(table)+proper_names(table, pages)+asked_and_written(table)+strayed(table, book, origin)+borrowed(table, book)+unproved(table)+thin(table)+misjudged(table, after)+group_codes(table, tasks, origin)+by_task(table, tasks)+after_change(table, book, gone, origin, record)+narrow_tables(table, book) if not stop else []
+    look += early+named+too_long(over)+too_much(table)+joints+loose_ends(table)+odd_sentences(table, book, origin)+unused_news(table, pages, tasks)+review.called_new([*((tag(r), r) for r in table.get('고침', [])), *((f'정할것 {n}', q) for n, q in numbered(table, '정할것'))], pages)+baseless(table)+addressed(table)+after_refusal(table)+against(table)+unwritten(table)+unread_cells(table)+proper_names(table, pages)+asked_and_written(table)+strayed(table, book, origin)+borrowed(table, book)+unproved(table)+thin(table)+misjudged(table, after)+group_codes(table, tasks, origin)+by_task(table, tasks)+after_change(table, book, gone, origin, record)+narrow_tables(table, book) if not stop else []
     if not stop:
         plan_hours = timetable(book, was_at)
         sure, maybe = review.vanished_duties(cut, fixes, book, plan_hours[0], origin)
@@ -332,63 +333,21 @@ def hers(q):
     return squeeze(q.get('부서') or '')[0] in ('', *EVERYONE)
 
 
-GO = '(?:네|넵|넹|예|응|좋아요|좋습니다|좋겠습니다|좋네요|승인|반영|동의|찬성|그렇게|그대로진행|맞습니다|맞아요|오케이|ok|ㅇㅇ|ㅇㅋ|ㅇ|○)'
-SOFT = '(?:합니다|함|해요|할게요|하겠습니다|해주세요|해주십시오|하세요|하시죠|하죠|합시다|이요|요|부탁드립니다|부탁드려요|감사합니다|진행|추천대로)'
-NAY = re.compile('말고|말아|말죠|말지요|맙시|마세요|마십시오|말자|말기로|말 것|않|(?<![가-힣0-9])안(?: (?=[가-힣])|(?=하|해|합|됩|돼|되|된|됨|옮|넣|늘|줄|바꾸|바꿔|바꿉|세우|세워|빼|없애))|(?<![가-힣])못|(?<=[지진질도는은])\\s?못|(?:필요|수)(?:가|는|도)? ?없|반대|싫|어렵|어려|곤란|힘들|(?<!마)무리|아니(?!면)|하지만|그런데|다만'
-                 '|그대로 ?(?:두|둔|둬|둡|놔|유지)|^그대로[.!]*$|(?:지금|올해|작년|예년)처럼|현행|유지|보류|나중|미루|미룹|다음에|취소|제외|빼(?:고| ?주|세)|대신|남[겨기긴]|살[려리립]')          # 추천과 다르다는 말. '연못'과 '잘못'의 못은 아니다
-KEEP = re.compile('그대로|(?:지금|올해|작년|예년)처럼|현행|유지|따로|계속')          # 그 가운데 하던 대로 두자는 말
-LATER = re.compile('나중|미[루룹룬룰]|보류')
-HEDGE = re.compile(r'\?|의논|상의|논의|회의|협의|고민|검토|글쎄|모르|몰라|일단|우선|만약|전에|봅시다|생각해|여쭤|물어')          # 아직 정하지 않으셨다는 말
-DOES = {'옮김': '옮(?:기|긴|겨|김|깁|길)', '합침': '합(?:치|친|쳐|침|칩|칠)|통합', '넣음': '넣|신설', '세움': '세(?:우|운|워|웁|울)', '만듦': '만(?:드|든|들|듭|듦)', '늘림': '늘(?:리|린|려|림|립|릴)', '줄임': '줄(?:이|인|여|임|입|일)', '바꿈': '바(?:꾸|꾼|꿔|꿈|꿉|꿀)',
-        '둠': '(?<!그만)(?:둔다|두(?:고|세|자|지|기|겠|어)|둬|둡)', '뺌': '빼|뺀|뺍|없애|없앤|없앱|그만(?:두|둔|둡|둘|둬)', '맡음': '맡'}
-# 하자는 말에 쓰는 낱말. 이것과 추천에 나온 말로만 된 답이라야 따르신 것으로 읽는다
-TAIL = ('(?:으|다|요|고|자|죠|지요|시죠|시지요|기로|도록|게|는|은|기|길|면|도|어|아|여|워|겨|야|해|하|되|돼|시다|읍시다|니다|습니다|세요|십시오|어요|아요|해요|합니다|하세요|합시다|하죠|하시죠|하기로|하겠습니다|겠습니다|할게요|게요|'
-        '주세요|주십시오|주시면|주셔도|됩니다|돼요|좋겠습니다|좋겠어요|좋습니다|좋아요|부탁드립니다|부탁드려요)*')
-EASY = ('(?:주세요|주십시오|주시면|주셔도|주시기|주시길|바랍니다|좋겠습니다|좋겠어요|좋겠네요|좋습니다|좋아요|좋을|좋은|생각입니다|같습니다|같아요|같네요|것|것이|것으로|게|데|걸로|쪽으로|쪽이|편이|낫겠습니다|낫겠어요|나을|됩니다|돼요|하세요|하십시오|하시죠|하죠|합시다|갑시다|해요|합니다|함|'
-        '하겠습니다|할게요|해주세요|해|해도|하는|하면|하기로|한다|할까요?|진행|진행해|진행하세요|진행합시다|진행합니다|처리해|반영해|반영하세요|부탁|부탁드립니다|부탁드려요|부탁해요|부탁합니다|감사합니다|고맙습니다|이대로|하나로|모두|다|전부|'
-        '추천|추천대로|추천하신|말씀하신|적어주신|제안하신|제안대로|대로|저도|생각합니다|생각해요)')
-CUT = r"[\s.,!~…/()·:;'\"‘’“”]+"
+DO = '(?:합니다|한다|함|해요|할게요|하겠습니다|해주세요|해주십시오|하세요|하시죠|하죠|합시다)'
+NOD = ('(?:네|넵|넹|예|응|ㅇ+|ㅇㅋ|오케이|ok|okay|좋(?:습니다|아요|네요|겠습니다|겠어요)|맞(?:습니다|아요)|감사합니다|고맙습니다|부탁(?:드립니다|드려요|합니다)'
+       f'|(?:승인|동의|찬성|반영)(?:{DO}|이요|요)?|(?:그렇게|그대로진행|그렇게진행){DO}?)+')          # 승낙하는 말
+OFF = f'(?:네|예)?(?:이건|이것은|이번에는)?(?:나중에?|다음에|추후에?|보류|미정)(?:정함|정합니다|정합시다|정하겠습니다|정할게요|정해요|결정|{DO})?'          # 미루시는 말
+WHEN = re.compile(r'나중|미[루룬룰]|보류|한꺼번에|한 번에|다음|뒤|후에|(?:때|대로)(?=\s)|[가-힣]면(?=[\s,])')          # 때를 보아 하자는 추천
+EASY = ('(?:주세요|주십시오|주시면|주셔도|주시기|주시길|바랍니다|좋겠습니다|좋겠어요|좋겠네요|좋습니다|좋아요|좋을|좋은|생각입니다|같습니다|같아요|같네요|것|것이|것으로|게|데|걸로|쪽으로|쪽이|편이|낫겠습니다|낫겠어요|나을|됩니다|돼요|합니다|합시다|해요|하세요|하죠|하시죠|'
+        '하겠습니다|할게요|해주세요|해|해도|하는|하면|하기로|한다|할까요?|진행|처리해|반영해|부탁|부탁드립니다|감사합니다|이대로|하나로|모두|전부|다|추천|추천대로|말씀하신|대로|저도|생각합니다)')          # 무엇을 하자는 말인지 알려 주지 않는 낱말
 LINK = '(?:으로|로|을|를|은|는|이|가|의|에|에서|와|과|도|부터|까지)$'
 FACT = re.compile(r'[가-힣·]{2,}?(?:부|실|팀|센터)(?=$|[^가-힣]|에|으로|로|가|이|의|와|과|는|은|도)|(?<!\d)[1-6]\s?학년|\d+\s?(?:회|번|시간|차시|월|일|주|명|학기|개|학급|천원|만원|원)')          # '2027학년도'는 학년이 아니고 '4학년도'는 학년이다
 MANY = re.compile(r'(?:가운데|중에서?|\s중)\s+(?:어느|어떤|어디|무엇|무슨|뭐|누|언제|몇|하나|고르|골라)|또는|혹은|아니면')          # 여럿 가운데 고르라는 물음
-NEXT = re.compile(r'(?:20\d\d|새)\s?(?:학년도|년|해)(?:에는|에도|에|부터|은|는)?(?=\s)')          # '새해에는'. 어느 쪽을 고르신 말이 아니다
 
 
 def facts(s):
     """글에 나온 부서와 날짜, 횟수"""
     return {squeeze(w)[0] for w in FACT.findall(s)}
-
-
-def sort_of(w):
-    return re.sub(r'^\d+', '', w) if w[0].isdigit() else '부서'
-
-
-def acts(s):
-    """글에 나온 일을 (하자는 것, 하지 말자는 것)으로. '합치지 않는다'는 합치지 말자는 것이다."""
-    does, dont = set(), set()
-    for k, look in DOES.items():
-        for m in re.finditer(look, s):
-            no = re.match(r'[가-힣]{0,2}지?(?:는|도|를)?\s?[않말마맙못]' if m[0].endswith('지') else r'[가-힣]{0,2}지(?:는|도|를)?\s?[않말마맙못]', s[m.end():]) or re.search(r'(?:^|[^가-힣])[안못]\s?$', s[:m.start()])
-            (dont if no else does).add(k)
-    return does, dont
-
-
-def stems(s):
-    """'옮긴다, 만들까요, 세우고'의 줄기 옮기, 만드, 세우. 받침 ㄴ과 ㄹ을 뗀 꼴이다. '한다'는 무엇을 하자는 말인지 알려 주지 않으므로 뺀다."""
-    def bare(w):
-        return w[:-1]+chr(ord(w[-1])-(ord(w[-1])-0xAC00) % 28) if w and (ord(w[-1])-0xAC00) % 28 in (4, 8) else w
-
-    out = {bare(re.sub('(?<=.)[는을]$', '', m[1])) for m in re.finditer(r'([가-힣]+?)(?:다|까요?|고)(?=[\s,.?!]|$)', s)}
-    return {w for w in out if w and not re.search('(?:않|말|못하|습니|입니)$', w) and w not in ('하', '이', '되', '있', '없')}
-
-
-def same_verb(w, some):
-    """w가 줄기 some 가운데 하나를 달리 활용한 말인가. '꾸민다'와 '꾸며', '연다'와 '엽시다'는 같은 말이다."""
-    def first(c, n):          # 첫소리, 또는 첫소리와 가운뎃소리
-        return (ord(c)-0xAC00)//(588 if n else 28)
-
-    return any(len(w) >= len(k) and w[:len(k)-1] == k[:-1] and first(w[len(k)-1], len(k) > 1) == first(k[-1], len(k) > 1) and (len(k) > 1 or len(w) > 1) and re.fullmatch(TAIL, w[len(k):])
-               for k in some if re.fullmatch('[가-힣]+', w))
 
 
 def name_in(said):
@@ -411,140 +370,38 @@ def weighs(ask):
     return bool(MANY.search(ask)) or len(re.findall(r'까요?(?=[\s,?]|$)|[나가]요(?=[\s,?]|$)', ask)) > 1
 
 
-def sides(ask, said):
-    """'대면으로 할까요, 비대면으로 할까요?'의 어느 쪽을 말했나. 쪽마다 거기에만 있는 낱말로 안다."""
-    parts = [{re.sub(LINK, '', w) for w in re.split(CUT, part)} for part in re.split(r'까요?[\s,?]', ask+' ') if part.strip()]
-    spoken = {re.sub(LINK, '', w) for w in re.split(CUT, said)}-{''}
-    return {n for n, part in enumerate(parts) if spoken & part-set().union(*(other for k, other in enumerate(parts) if k != n))}
-
-
-def without(s, names):
-    """이름을 뺀 글. '연못 가꾸기는 옮겨 주세요'의 연못에는 '못'이 있다."""
-    for w in sorted(names, key=len, reverse=True):
-        for a, b in reversed(spots(s, w)) if not w[0].isdigit() else [m.span() for m in re.finditer(rf'(?<![\d-]){re.escape(w)}(?![\d-])', s)][::-1]:
-            s = f'{s[:a]} {s[b:]}'
-    return s
-
-
 def lead(tip):
     """추천의 첫 문장. 할지 말지는 여기에 적혀 있다. '옮긴다. 예산은 하늘부에 그대로 둔다.'의 뒤 문장은 덧붙인 말이다."""
     return re.split(r'(?<=다)[.]', tip.strip())[0]
 
 
-def meant(ask, tip, pick):
-    """추천이 물음 그대로 하자는 것이면 그 물음. '하늘부에서 숲부로 옮길까요?'에 '옮긴다'라고 추천했으면 '숲부로 옮겨 주세요'는 따르신 답이다. 고르는 물음(pick)이거나 추천이 달리 하자는 것이면 빈 글이다."""
-    asked, head = ' '.join(re.findall(r'[^.?!\n]*\?', ask)) or ask, lead(tip)
-    (does, dont), (want, _) = acts(head), acts(asked)
-
-    def content(s):
-        return [w for w in re.split(CUT, s) if w and not re.fullmatch(f'(?:{GO}{SOFT}*)+|{EASY}|[두세네]|둘|사업을?|새로', w) and not same_verb(w, stems(s))]
-
-    def role(w):          # '저녁에만'과 '아침에도'는 같은 자리에 놓이는 말이다
-        return (re.search('(으로|로|에|을|를|이|가)(?:서|만|도|는)?$', w) or ('', ''))[1].removeprefix('으')
-
-    new = [w for w in content(head) if not any(z in asked for z in (w, re.sub(LINK, '', w)) if len(z) > 1)]
-    if pick or want & dont or not (want & does or stems(head) & stems(asked) or not new and not NAY.search(head)):
-        return ''
-    asked, taken = re.sub(r'\S+에서(?=\s)', ' ', asked), {role(w) for w in new}-{''}          # '저녁에만 한다'고 추천했으면 물음의 '아침에도'는 추천과 다른 쪽이다
-    return ' '.join(w for w in asked.split() if role(w) not in taken or w in head)
+def letters(s):
+    return re.sub('[^0-9A-Za-z가-힣ㅇㅋ]', '', str(s or ''))
 
 
-def reading(said, tip, about='', other='', short=False):
-    """적으신 말을 낱말마다 추천과 견준 결과. 모두 하자는 말이면 '예', 추천하지 않은 쪽의 말뿐이면 '다른 쪽', 그 말과 추천의 말이 함께 있으면 '섞임', 모르는 낱말이 있으면 빈 글이다. '옮기기 어렵습니다'와 '합치기 전에 봅시다'에도 추천의 낱말이 들어 있다.
-    about은 나와도 되는 말, other는 물음의 글이다. short면 '2학기'처럼 추천의 낱말만 적으신 것도 하자는 말로 본다."""
-    def words_of(s):
-        return {z for w in re.split(CUT, s) if w for z in (w, re.sub(LINK, '', w))}
-
-    known, verbs, whole, rest = squeeze(f'{tip} {about}')[0], stems(f'{tip} {about}'), words_of(f'{tip} {about}'), words_of(other)
-    clear, strange, hit, odd = False, False, False, False
-    for w in filter(None, re.split(CUT, said)):
-        if w == '그대로':          # '그대로 진행하세요'와 '그대로 두세요'에 모두 쓴다. 뒤의 말로 안다
-            clear, odd = clear or w in lead(tip), odd or w not in lead(tip) and not re.search('진행|추천|제안|반영|승인', said)
-            continue
-        if w in ('모두', '전부', '다') and w not in tip and re.search(r'[가-힣]만(?=\s)|\d\s?학년', tip):          # 담임만 하자는 추천에 '모두 합시다'
-            odd = True
-            continue
-        if re.fullmatch(f'(?:{GO}{SOFT}*)+|{EASY}', w, re.I) or same_verb(w, verbs) or re.match('[않말맙마]', w) and re.search('지 ?[않말]', lead(tip)) or any(re.fullmatch(f'(?:{look}){TAIL}', w) for look in DOES.values() if re.search(look, tip)):
-            clear = True
-            continue
-        root = re.sub(LINK, '', w)
-        parts = [z for z in (w, root, re.sub(f'(?:하|되)?{TAIL}$', '', root)) if z]
-        if any(z in whole or len(z) > 1 and squeeze(z)[0] in known for z in parts):
-            z = root if len(root) > 1 else w
-            hit |= len(z) > 1 and z in tip and (short or z not in other) and other.count(z) <= tip.count(z)          # '고운말 주간과 욕설없는 주간 가운데'의 주간은 어느 쪽인지 알려 주지 않는다
-        elif re.fullmatch(LINK, w):
-            continue
-        elif any(z in rest or len(z) > 1 and z in other for z in parts) or same_verb(w, stems(other)):
-            strange = True
-        else:
-            odd = True
-    if strange:
-        return '섞임' if hit or odd else '다른 쪽'
-    return '' if odd else '예' if clear or hit or FACT.search(said) else ''
+def nods(said):
+    """'네, 승인합니다', '좋습니다'처럼 승낙하는 말로만 된 글인가. '네, 하던 대로 합시다'와 '합시다'는 무엇을 하자는 것인지 읽어 보아야 안다."""
+    said = str(said or '').strip()
+    return agreed(said) or said in ('○', 'O', 'o') or '?' not in said and bool(re.fullmatch(NOD, letters(said), re.I))
 
 
-def assents(said, tip, about=''):
-    """적으신 말이 모두 추천대로 하자는 말인가. 모르는 낱말이 하나라도 있으면 아니다."""
-    return reading(said, tip, about) == '예'
+def puts_off(q):
+    """'나중에 정함'처럼 미루기만 하신 답인가"""
+    return bool(re.fullmatch(OFF, letters(q.get('답'))))
 
 
-def stance(q, programs=()):
-    """적으신 답이 추천을 '따름', '다름'인가. 도구가 뜻을 읽지 못하면 '모름', 아직 답이 없으면 빈 글. '네, 그대로 두세요'는 옮기자는 추천과 다른 답이고, '숲부로 옮겨 주세요'는 '숲부로 옮긴다'를 따른 것이다.
-    programs는 물음에 나온 사업들이다. 없으면 물음의 글에서 이름을 찾는다."""
-    said, tip, ask = (str(q.get(k) or '').strip() for k in ('답', '추천', '물음'))
-    bare, whole = (re.sub('[^0-9A-Za-z가-힣ㅇㅋ]', '', s) for s in (said, tip))
+def stance(q):
+    """적으신 답이 추천을 '따름', '다름'인가. 아직 답이 없으면 빈 글. 승낙하는 말로만 된 답, 추천을 그대로 옮긴 답, 때를 보아 하자는 추천에 '나중에 정함'만 따르신 것으로 읽는다.
+    '숲부로 옮겨 주세요'처럼 풀어 적으신 답은 뜻이 같아 보여도 '다름'이다. 규칙으로 읽으면 '네, 하던 대로 합시다'나 '1학기에 합시다'를 승낙으로 잘못 읽는다. AI가 읽고 --ok나 --sure로 적는다."""
+    said, tip = str(q.get('답') or '').strip(), str(q.get('추천') or '')
     if not said:
         return ''
-    head = lead(tip)
-    push = bool(re.search('지 ?[않말]|안 한다', head) and re.search('합시다|하죠|하시죠|해주|하세요|합니다', bare) and re.fullmatch(f'(?:{GO}|{SOFT})+', bare) and not re.search('그렇게|추천|그대로|이대로', bare))          # 하지 말자는 추천에 '네, 합시다'
-    if agreed(said) or bare == whole or not push and re.fullmatch(f'(?:{GO}{SOFT}*)+', bare, re.I):
-        return '따름'
-    if LATER.search(said) and not re.search('지 ?[않말맙마]', said) and (LATER.search(tip) or '언제' in ask and re.search('뒤|후에|다음|나오면|되면|지면', tip)):
-        return '따름'
-    said, tip, ask, head = (NEXT.sub(' ', re.sub(r'(?<!\d)(\d)(?=\s?[,·]\s?\d\s?학년)', r'\1학년', s+' ')).strip() for s in (said, tip, ask, head))          # '3, 5학년'은 두 학년이다
-    names, pick = called(ask, programs), weighs(ask) and not re.search('둘 다|모두|두 사업', head)
-    left = [group for group in names if not any(spots(tip, w) for w in group)] if pick else []          # 둘 가운데 고르는 물음에서 추천이 고르지 않은 쪽
-    left = left if len(left) < len(names) else []
-    plain, advice, scope, head = (without(s, [w for group in names*(not left) for w in group]) for s in (said, tip, ask, head))
-    plain = re.sub(r'(\S*[^지\s])\s?(?:말고|대신|아니라|아니고)\s+(?=\S)', lambda m: m[0] if squeeze(re.sub(LINK, '', m[1]))[0] in squeeze(tip)[0] else ' ', plain)          # '하늘부 말고 숲부로'는 숲부로 옮기자는 추천을 따른 것이다
-    (did, didnt), (does, dont) = acts(plain), acts(head)
-    these = plain.split()          # 추천에 적힌 말을 빼고 본다. '뺀다'에 '빼세요', '검토한다'에 '검토합시다'는 따르신 것이다
-    rest = ' '.join(w for k, w in enumerate(these) if k and these[k-1] in ('안', '못') or w not in head and not same_verb(w.strip('.,!~'), stems(head)))
-    agree, no = meant(scope, advice, pick), NAY.search(plain) if not LATER.search(plain) else None
-    never = bool(re.fullmatch('아니[요오]|아뇨', bare))
-    refused = {m[1] for m in re.finditer(r'([가-힣]+)지(?:는|도|를)?\s?[않말못]', head)}
-    if did & dont-does or refused and not no and any(same_verb(w, refused) for w in re.split(CUT, plain)):          # 합치지 말자는 추천에 '합쳐 주세요'
-        return '다름'
-    mine, tips = facts(plain), facts(head)
-    extra = {w for w in mine-tips if w not in squeeze(agree)[0] and not (w in facts(tip) and did & does and not re.search(re.escape(w)+'에서', squeeze(ask)[0]))}          # 덧붙인 문장에만 나온 부서는, 하자는 말을 함께 적으셨을 때만 따르신 것이다
-    if re.search(r'(?<![가-힣])하지\s?[않말]|(?<![가-힣])안\s?한다', head) and not does | dont:          # '학예회를 할까요?'에 하지 말자고 추천했다
-        return '모름' if extra or LATER.search(plain) else '따름' if no else '다름' if re.search('(?<![가-힣])(?:합|하|해|할)', plain) else '모름'
-    if dont and not does-{'둠'} and not extra and (never or (no or KEEP.search(plain)) and (didnt & dont or KEEP.search(plain) and did <= {'둠'})):          # 하지 말자는 추천에 '하지 마세요', '그대로 두세요'
-        return '따름'
-    if NAY.search(rest if not didnt & does else plain) and not NAY.search(head):
-        return '모름' if re.search('[나가]요', ask) and '까' not in ask and not (didnt & does or did or extra) else '다름'          # '정해졌나요?'에 '아직 안 정해졌습니다'는 거절이 아니다
-    if extra:
-        return '모름' if {sort_of(w) for w in extra} <= {sort_of(w) for w in mine & tips}-{'부서'} else '다름'          # '1학기는 바쁘니 2학기에 합시다'
-    if HEDGE.search(' '.join(w for w in rest.split() if w not in advice)):
-        return '모름'
-    if KEEP.search(head) and not tips and KEEP.search(plain) and not did-{'둠'} and all(KEEP.search(w) or re.fullmatch(f"(?:{DOES['둠']}){TAIL}|{EASY}|(?:{GO}{SOFT}*)+", w) for w in re.split(CUT, plain) if w):          # 지금처럼 하자는 추천에 '그대로 두세요'
-        return '따름'
-    read = reading(plain, advice, agree, scope, pick or bool(agree))
-    part = any(k in ('학년', '월', '학기') and 0 < sum(sort_of(w) == k for w in mine) < sum(sort_of(w) == k for w in tips) for k in map(sort_of, mine))          # 추천은 두 학년인데 한 학년만 적으셨다
-    part |= any((a in plain) != (b in plain) for a, b in re.findall(r'([가-힣]{2,})(?:와|과|하고)\s+([가-힣]{2,}?)(?:이|가|은|는|을|를|에|에서|으로|로|도|의)?(?=\s)', head))          # '담임과 전담이 함께 한다'에 '담임이 합시다'
-    few = len(programs) > 1 and not pick and '합침' not in does and 0 < sum(any(spots(said, w) for w in group) for group in names[:len(programs)]) < len(programs)          # 두 사업을 옮길지 여쭈었는데 하나만 부르셨다
-    if read in ('다른 쪽', '섞임'):
-        return '다름' if read == '다른 쪽' else '모름'
-    ours, theirs = (sides(scope, s) if pick else set() for s in (head, plain))
-    if ours and theirs and theirs != ours:          # '비대면으로 한다'에 '대면으로 합시다', 때에 따라 둘 다 하자는 추천에 한쪽만
-        return '모름' if ours & theirs else '다름'
-    push |= bool(did and does) and not did & does          # '줄인다. 대신 협의 시간을 늘린다'에 '늘립시다'
-    return '따름' if not (part or few or push or never) and (read or re.match(f'{GO}{SOFT}*(?![가-힣])', said, re.I) and not NAY.search(plain) and not did-does-acts(scope)[0]) else '모름'          # '승인합니다. 이름만 바꿔 주세요'는 하나를 더 부탁하신 것이다
+    return '따름' if nods(said) or letters(said) == letters(tip) or puts_off(q) and WHEN.search(tip) else '다름'
 
 
-def follows(q, programs=()):
-    """추천을 따르신 답인가. '네', '승인', '좋습니다'라고만 하시거나 추천을 조금 달리 적기도 하신다."""
-    return stance(q, programs) == '따름'
+def follows(q):
+    """추천을 따르신 답인가"""
+    return stance(q) == '따름'
 
 
 def nameless(table, q):
@@ -612,7 +469,7 @@ def loose_ends(table):
         out.append(f"추천이 빈 정할것 {', '.join(bare)}. 선생님이 정할 것에는 추천과 까닭을 적고, 부서가 답할 것이면 '부서'를 적고, 인원이나 예산을 적어 달라는 부탁은 메모로 돌리세요.")
     if vague := [str(n) for n, q in numbered(table, '정할것') if hers(q) and nameless(table, q)]:
         out.append(f"옮기거나 합치자는데 어느 사업인지 적지 않은 물음 {', '.join(vague)}. 사업 번호나 이름을 그대로 적으세요. 그래야 추천과 다르게 정하셨을 때 남은 옮기기를 찾을 수 있습니다.")
-    if later := [str(n) for n, q in numbered(table, '정할것') if hers(q) and re.match(r'\s*(이번에는|올해는)?\s*그대로 (?:둔|두)', str(q.get('추천', '')))]:
+    if later := [str(n) for n, q in numbered(table, '정할것') if hers(q) and re.match(r'\s*(이번에는|올해는)?\s*그대로 (?:둔|두)', str(q.get('추천', ''))) and not re.search('옮|맡|몰려|나누', str(q.get('물음') or ''))]:          # 몰린 부서에서 옮길 만한 사업은 두더라도 여쭌다
         out.append(f"추천이 '그대로 둔다'인 물음 {', '.join(later)}. 지금 정하지 않아도 되는 것이면 빼고 살필것에 까닭을 적으세요.")
     if (mine := sum(map(hers, table.get('정할것', [])))) > 8:
         out.append(f"선생님이 정할 것이 {mine}개입니다. 일곱 개 안팎이 알맞습니다. 자료로 답이 나오는 것은 빼고, 부서가 답할 것은 '부서' 칸을 채우고, 새 부서와 거기에 넣을 사업처럼 함께 정할 것은 한 물음으로 묶으세요.")
@@ -783,9 +640,9 @@ def too_much(table):
         soft = [str(n) for n, r in numbered(table) if r.get('작업') in ('넣기', '바꾸기') and r.get('중요') != '꼭' and r.get('쪽')]
         out.append(f"사업 {len(old)}개 가운데 {len(changed)}개의 본문을 고칩니다. '권장' 가운데 대상·횟수·시기·방법·이름이 바뀐 것이 아니면 빼거나 '참고'로 돌리세요."
                    + (f" 먼저 볼 것(교육청 근거로 넣은 권장): 고침 {', '.join(soft[:40])}" if soft else ''))
-    kinds = defaultdict(list)
+    kinds, asked = defaultdict(list), {id(r) for q in table.get('정할것', []) if hers(q) for r, _ in tied(table, q)}          # 선생님께 여쭌 새 일은 넣을 글까지 적어 두는 것이 맞다
     for n, r in numbered(table):
-        if any(r is o for o in body) and r.get('작업') in ('바꾸기', '넣기', '칸', '행 넣기') and r.get('사업') in changed and r.get('갈래') in ('새 과제', '방법'):          # 교육청이 바꾼 대상·횟수·시기는 권장이어도 본문을 고친다
+        if id(r) not in asked and any(r is o for o in body) and r.get('작업') in ('바꾸기', '넣기', '칸', '행 넣기') and r.get('사업') in changed and r.get('갈래') in ('새 과제', '방법'):          # 교육청이 바꾼 대상·횟수·시기는 권장이어도 본문을 고친다
             kinds[r['사업']].append((n, r))
     if soft := {k: some for k, v in kinds.items() if (some := [t for t in v if t[1].get('중요') != '꼭'])}:
         out.append(f"교육청이 권장하는 새 과제나 방법을 본문에 바로 넣는 사업 {len(soft)}개. 본문은 두고, 넣을 문장을 적은 메모로 그 자리에서 할지 물으세요. 우리 학교가 하기로 정한 것이면 갈래를 '학교'로 하고 '왜'에 정한 자리를 적습니다. "
@@ -809,7 +666,7 @@ CODES = '(과제 번호)'          # --codes가 넣은 고침의 '판정파일'.
 
 def baseless(table):
     """갈래와 근거가 맞지 않는 고침."""
-    school = '평가|협의|설문|의견|업무분장|부서|조직|학사일정|정할 ?것|특색|중점|총괄표|시수표|교육과정|발전 ?계획|선생님|학교장'
+    school = '평가|협의|설문|의견|업무분장|부서|조직|학사일정|편제|시수|정할 ?것|특색|중점|총괄표|시수표|교육과정|발전 ?계획|선생님|학교장'
     rows = [(n, r) for n, r in numbered(table) if r.get('작업') not in ('메모', '참고') and CODES not in (r.get('판정파일') or '').split('/')]
     away = [str(n) for n, r in rows if r.get('갈래') in KINDS[:8] and not r.get('쪽') and not re.fullmatch(r'[\d\s,.·~-]+', str(r.get('바꿀') or '-')) and not re.search('자료 밖 지식|'+school, r.get('왜', ''))]
     home = [str(n) for n, r in rows if r.get('갈래') == '학교' and not re.search(school, r.get('왜', ''))]
@@ -1183,6 +1040,15 @@ NEW = '(새 사업)'
 FIRST = '처음 값'          # 엑셀을 만들 때의 값을 모두 베껴 두는 숨은 시트. 선생님이 손대신 칸을 이것과 견주어 안다
 
 
+def filled_in(notes):
+    """받은 시수 편제와 학교평가로 채운 표의 기록. 채운 뒤에 파일을 따로 고쳐 이름이 달라졌으면 기록이 끊기니 알린다."""
+    if rows := load_json(notes).get('채운표') if notes.is_file() else ():
+        return rows
+    if other := [f.name for f in sorted(notes.parent.glob('*.기록.json')) if f != notes and load_json(f).get('채운표')]:
+        print(f"받은 자료로 채운 표의 기록이 {notes.name}에는 없고 {other[-1]}에 있습니다. 채운 뒤에 파일을 따로 고친 것이면 그 '채운표'를 {notes.name}에 옮겨 적으세요. 그래야 무엇을 채웠는지 엑셀에 실립니다.")
+    return ()
+
+
 def workbook(table, path, tasks, after=None, hidden=(), filled=()):
     from openpyxl import Workbook
     from openpyxl.worksheet.datavalidation import DataValidation
@@ -1268,11 +1134,6 @@ def workbook(table, path, tasks, after=None, hidden=(), filled=()):
 
 
 YES, NO = {'승인', '승인함', '반영', '예', '네', '넵', 'o', 'ok', '○', 'ㅇ', 'ㅇㅇ'}, {'제외', '아니요', '아니오', '보류', '안함', 'x', '×', '삭제'}
-
-
-def yes(said, x):
-    """합치거나 없앨 사업 x의 줄 옆에 적으신 말이 그대로 하라는 뜻인가. '합치기 어렵습니다'나 뜻을 알 수 없는 말은 아니다."""
-    return stance({'추천': '합치고 없앤다.', '물음': f"{x['번호']} {x['이름']} {x['부서']}", '답': said}, [x]) == '따름'
 
 
 def typed(cell):
@@ -1418,7 +1279,7 @@ class Returned:
                     self.read_text(title, x, row, was)
         beside = {row['번호']: (said, row) for row, was, aside in pages.get('2-2 합치거나 없앨 사업', ()) if (said := aside or (row['판정'] or '지우심')*(was is not None and row['판정'] != was['판정']))}
         for x in table['사업']:          # 확인 칸이 없는 시트라 옆에 '승인'이라고 적기도 하신다. 짝이 되는 고침을 한꺼번에 승인하신 것이다
-            if x['번호'] in beside and yes(beside[x['번호']][0], x):
+            if x['번호'] in beside and nods(beside[x['번호']][0]):
                 for r in parting(table, x):
                     if f"고침{r['순번']}" in table.get(UNSEEN, []):
                         self.hold(r, tag(r), f"'{x['이름']}'을(를) {x['판정']}로 승인하셨는데, 짝이 되는 이 고침은 엑셀을 드린 뒤에 바뀌어 보신 적이 없습니다. 이것만 다시 보이고 여쭈세요.")
@@ -1427,7 +1288,7 @@ class Returned:
         self.settle()
         for x in table['사업']:          # 사업을 두자고 하셨으면 그 사업을 지우고 옮기는 고침도 함께 여쭌다
             said = beside.get(x['번호'], ('',))[0]
-            for r in parting(table, x) if said and not yes(said, x) or x.get('확인') == '제외' else ():
+            for r in parting(table, x) if said and not nods(said) or x.get('확인') == '제외' else ():
                 if r.get('확인') != '제외':
                     self.hold(r, tag(r), (f"옆에 '{said[:40]}'(이)라고 적으셨습니다. " if said else '')+f"'{x['이름']}'을(를) 두자는 뜻이면 이 고침은 그 사업을 {x['판정']}로 빼니 함께 뺄지 여쭈세요.", said or '(사업을 제외하심)')
         for title, rows in cut.items():
@@ -2273,18 +2134,15 @@ def named_in(table, q):
 
 def terms(s):
     """글에서 무엇을 어떻게 하자는 말인지 알려 주는 낱말과 수. '학교 예산으로 한다'의 예산, '2학기에 한다'의 2학기."""
-    return {squeeze(a)[0] for a in amounts(s)} | facts(s) | {w for w in cores(s) if not re.fullmatch(f'{EASY}|(?:{GO}{SOFT}*)+', w)}
+    return {squeeze(a)[0] for a in amounts(s)} | facts(s) | {w for w in cores(s) if not re.fullmatch(f'{EASY}|{NOD}', w)}
 
 
 def leaning(table, q, now):
     """추천에 맞춰 적어 둔 것 가운데, 이 물음이 정하는데 답과 어긋난 것. [(그 줄들, 부를 말)]. 답에 적으신 부서로 옮기게 이미 고쳐 두었으면 뺀다. now는 settled(table)"""
     said, about = squeeze(str(q.get('답') or ''))[0], f"{q.get('물음', '')} {q.get('추천', '')}"
 
-    def wanted(dept):           # '숲부 말고 바다부로'의 바다부. 추천한 부서라면 '숲부로 옮기지 말고'나 '숲부는 일이 많으니'처럼 거절하시며 부르기도 하신다
-        if squeeze(dept)[0] in squeeze(str(q.get('추천') or ''))[0]:
-            return any(squeeze(dept)[0] in squeeze(part)[0] and not NAY.search(part) and assents(part, f'{dept}로 옮긴다. 맡는다. 둔다.', str(q.get('물음') or ''))
-                       for part in re.split(r'[,.;!\n]|(?<=말고)|(?<=지만)|(?<=으니)|(?<=니까)|(?<=아니라)|(?<=아니고)', str(q.get('답') or '')))
-        return any(not re.match('(?:은|는|이|가|을|를|으로|로)?(?:말고|아니|빼고|대신)', said[b:]) for _, b in spots(said, dept))
+    def wanted(dept):           # 추천하지 않은 부서를 답에서 부르셨으면 거기로 옮기게 고쳐 둔 것이다. '바다부 말고'의 바다부는 아니다
+        return squeeze(dept)[0] not in squeeze(str(q.get('추천') or ''))[0] and any(not re.match('(?:은|는|이|가|을|를|으로|로)?(?:말고|아니|빼고|대신)', said[b:]) for _, b in spots(said, dept))
 
     some, fixes, programs = [], [r for _, r in numbered(table)], named_in(table, q)
     for x in programs:
@@ -2330,13 +2188,25 @@ def tied(table, q):
     return sorted(out, key=lambda t: -t[1])
 
 
+def heard(q):
+    """물음과 추천과 답. 하나라도 달라지면 다시 읽어야 한다."""
+    return ' | '.join(one_line(str(q.get(k) or '')) for k in ('물음', '추천', '답'))
+
+
 def conflicts(table, every=False):
-    """추천과 다르게 정하셨거나 나중에 정하기로 하신 물음인데 추천에 맞춰 적어 둔 것이 그대로 남은 것. [(정할것의 순번, 알릴 말, 남은 줄들)]. 다시 여쭈어 그대로 하기로 하신 것은 every일 때만 넣는다."""
+    """승낙하는 말로만 되어 있지 않은 답 가운데, 읽고 맞춰 보았다고 적지 않은 것. [(정할것의 순번, 알릴 말, 추천에 맞춰 적어 둔 것이 뚜렷한 줄들)]. 도구는 답의 뜻을 짐작하지 않는다.
+    --sure로 적은 것은 every일 때만 넣는다. 미루신 답은 추천에 맞춰 적어 둔 것이 있을 때만 알린다."""
     out, now = [], settled(table)
     for n, q in numbered(table, '정할것'):
-        if str(q.get('추천') or '').strip() and stance(q, named_in(table, q)) == '다름' and (some := leaning(table, q, now)):
-            out.append((n, f"정할것 {n}에 추천과 다르게 '{str(q['답']).strip()[:40]}'(이)라고 정하셨습니다. 추천에 맞춰 적어 둔 {', '.join(w for _, w in some[:6])}이(가) 남아 있으니, 답과 맞지 않으면 --no로 빼거나 판정 파일에서 고치세요.", [r for rows, _ in some for r in rows]))
-    return [t for t in out if every or not insisted(table, t[1])]
+        if not hers(q) or not str(q.get('추천') or '').strip() or stance(q) != '다름' or not every and insisted(table, heard(q)):          # 추천을 적지 않은 물음에는 맞춰 둔 것이 없다
+            continue
+        some = leaning(table, q, now)
+        sure, mine = {id(r) for rows, _ in some for r in rows}, facts(str(q.get('답') or ''))-facts(str(q['추천']))          # mine은 답에만 있는 부서와 날짜, 횟수. 그대로 고쳐 둔 것은 뺀다
+        near = [r for r, _ in tied(table, q) if id(r) not in sure and not (mine and all(w in squeeze(words(r))[0] for w in mine))]
+        left = [w for _, w in some[:6]]+[f"고침 {r['순번']} '{one_line(words(r) or str(r.get('지금') or ''))[:24]}'" for r in near[:6]]
+        if left or not puts_off(q):
+            out.append((n, f"정할것 {n} \"{one_line(q['물음'])[:60]}\"\n      추천: {one_line(q['추천'])[:60]}\n      답: {one_line(q['답'])[:80]}\n      추천에 맞춰 적어 둔 듯한 것: {', '.join(left) or '찾지 못함'}", [r for rows, _ in some for r in rows]))
+    return out
 
 
 def backing(table, q):
@@ -2348,10 +2218,10 @@ def backing(table, q):
 
 def drafted_as(table):
     """확인을 기다리지 않고 만드는 초안의 사업표와, 초안에 넣지 않은 것. 확인이 빈 줄을 승인으로, 답이 빈 물음을 추천대로 적은 사본이다.
-    추천과 다르게 답하신 물음에 맞춰 적어 둔 줄과, 옆에 말씀을 적으셔서 다시 여쭐 줄은 비워 둔다. 추천대로 되지 않은 물음에는 정했다고 적지 않는다."""
+    '나중에 정함'이라고 하신 물음에 맞춰 적어 둔 줄과, 옆에 말씀을 적으셔서 다시 여쭐 줄은 비워 둔다. 추천대로 되지 않은 물음에는 정했다고 적지 않는다."""
     t = copy.deepcopy(table)
     asks, name = dict(numbered(t, '정할것')), {id(r): k for k, r in lines_of(t).items()}
-    out = {id(r): f"정할것 {n}에 '{one_line(asks[n]['답'])[:40]}'(이)라고 답하심" for n, _, rows in conflicts(t) for r in rows if not said_of(r)}
+    out = {id(r): f"정할것 {n}에 '{one_line(asks[n]['답'])[:40]}'(이)라고 답하심" for n, _, rows in conflicts(t) if puts_off(asks[n]) for r in rows if not said_of(r)}
     out |= {id(r): one_line(why)[:60] if why[0] == '(' else f"옆에 '{one_line(why)[:40]}'(이)라고 적으심" for r, why in asking(t).values()}
     for x in (*t['고침'], *t['사업']):
         if ('작업' in x or x.get('새부서') not in ('', None, x['부서'])) and not said_of(x) and id(x) not in out:
@@ -2367,23 +2237,11 @@ def drafted_as(table):
     return t, [f"{name.get(k, '')}: {why}" for k, why in out.items() if k in name]+idle
 
 
+HEAR = ("답을 읽고 맞춰 볼 것. 추천대로 하시라는 뜻이면 --ok 정할것3처럼 적습니다. 다르게 정하신 것이면 추천에 맞춰 적어 둔 고침과 옮기기를 --no로 빼거나 판정 파일에서 고치고, 말씀대로 할 고침을 적은 다음 --sure 정할것3처럼 적습니다")
+
+
 def against(table):
     return [said for _, said, _ in conflicts(table)]
-
-
-def swayed(table):
-    """추천과 다르게 정하신 물음과 이어진 듯한 고침, 답의 뜻을 도구가 읽지 못한 물음. 알리기만 한다."""
-    out, now, sure = [], settled(table), {n for n, *_ in conflicts(table, True)}
-    for n, q in numbered(table, '정할것'):
-        if not str(q.get('추천') or '').strip():          # 추천을 적지 않은 물음에는 맞춰 둔 것이 없다
-            continue
-        kind, said = stance(q, named_in(table, q)), str(q.get('답') or '').strip()[:40]
-        mine = facts(said)-facts(str(q['추천']))          # 답에만 있는 부서와 날짜, 횟수
-        if kind == '다름' and n not in sure and (some := [t for t in tied(table, q) if not mine or not all(w in squeeze(words(t[0]))[0] for w in mine)]):          # 답대로 고쳐 둔 것은 뺀다
-            out.append(f"정할것 {n}에 추천과 다르게 '{said}'(이)라고 정하셨습니다. 추천에 맞춰 적은 고침이 남았는지 보고, 남았으면 --no로 빼세요: "+', '.join(f"고침 {r['순번']} '{words(r)[:30] or str(r.get('지금') or '')[:30]}'" for r, _ in some[:6]))
-        elif kind == '모름' and hers(q) and (some := [w for _, w in leaning(table, q, now)] or [f"고침 {r['순번']}" for r, _ in tied(table, q)[:6]]):
-            out.append(f"정할것 {n}의 답 '{said}'이(가) 추천과 같은 뜻인지 도구가 읽지 못했습니다. 적어 둔 {', '.join(some[:6])}이(가) 답과 맞는지 보세요.")
-    return out
 
 
 ACTS = re.compile('옮긴|옮기|옮겨|옮깁|합친|합치|합쳐|합칩|넣는|넣어|넣자|넣읍|넣습|세운|세우|세워|세웁|만든|만들|만듭|뺀다|빼고|지운|고친|바꾼|바꾸|바꿔|바꿉|베낀|싣는|줄인|줄여|늘린|늘려')
@@ -2429,20 +2287,18 @@ def carried(table, q, say, now):
 
 
 def unwritten(table, told=False):
-    """추천대로 정하시면 옮기거나 고칠 것이 생기는데, 그것을 아직 고침이나 새부서로 적어 두지 않은 물음. '--ok 정할것'은 답만 적으므로 그대로 두면 아무것도 바뀌지 않는다. 추천과 다르게 정하신 답도 본다. told면 답을 받은 물음만."""
-    now, out, other = settled(table), [], []
+    """추천대로 정하시면 옮기거나 고칠 것이 생기는데, 그것을 아직 고침이나 새부서로 적어 두지 않은 물음. '--ok 정할것'은 답만 적으므로 그대로 두면 아무것도 바뀌지 않는다. 다르게 정하신 답은 AI가 읽고 맞춘다(conflicts). told면 답을 받은 물음만."""
+    now, out = settled(table), []
     for n, q in numbered(table, '정할것'):
         said, tip, some = str(q.get('답') or '').strip(), str(q.get('추천') or ''), named_in(table, q)
         if told and not said:
             continue
-        kind = stance(q, some) if hers(q) and tip.strip() else '모름'
-        say = lead(tip) if kind in ('', '따름') else said if kind == '다름' and (acts(said)[0]-{'둠'} or not NAY.search(said)) else ''
+        say = lead(tip) if hers(q) and tip.strip() and stance(q) != '다름' else ''
         if not doing(str(q.get('물음') or ''), say) or nameless(table, q) or carried(table, q, say, now):          # 어느 사업인지 적지 않은 물음은 따로 알린다
             continue
         names = ', '.join(x['번호'] or x['이름'][:12] for x in some[:4]) or one_line(q['물음'])[:24]+'…'*(len(one_line(q['물음'])) > 24)
-        (other if kind == '다름' else out).append(f'{n}({names})'+f" '{said[:30]}'"*(kind == '다름'))
-    return ([f"추천대로 정하셔도 적어 둔 고침이 없어 아무것도 바뀌지 않는 물음: 정할것 {', '.join(out)}. '--ok 정할것'은 답만 적습니다. 추천대로 되면 할 고침과 옮기기를 판정 파일에 미리 적으세요."] if out else [])+(
-        [f"추천과 다르게 정하셨는데 그 말씀대로 고친 것이 없는 물음: 정할것 {', '.join(other)}. 답만 적혀 있고 계획서는 바뀌지 않습니다. 말씀대로 할 고침과 옮기기를 판정 파일에 적으세요."] if other else [])
+        out.append(f'{n}({names})')
+    return [f"추천대로 정하셔도 적어 둔 고침이 없어 아무것도 바뀌지 않는 물음: 정할것 {', '.join(out)}. '--ok 정할것'은 답만 적습니다. 추천대로 되면 할 고침과 옮기기를 판정 파일에 미리 적으세요."] if out else []
 
 
 def thin(table):
@@ -2492,7 +2348,7 @@ def insist(table, which):
         if not (m := re.fullmatch(r'(고침|정할 ?것)\s*(\d+)', w)):
             raise Problem(f"--sure에는 고침12나 정할것3처럼 번호를 하나씩 적습니다. '{w}'")
         n = int(m[2])
-        rows = [said for some, said, _ in mismatched(table, True) if any(r.get('순번') == n for r in some)] if m[1] == '고침' else [said for k, said, _ in conflicts(table, True) if k == n]
+        rows = [said for some, said, _ in mismatched(table, True) if any(r.get('순번') == n for r in some)] if m[1] == '고침' else [heard(q) for k, q in numbered(table, '정할것') if k == n and any(k == m for m, *_ in conflicts(table, True))]
         print(f'{w}: '+(f'알림 {len(rows)}건을 확인하신 것으로 적었습니다.' if rows else '지금은 어긋난다고 알린 것이 없습니다.'))
         found += rows
     table[SURE] = sorted({*table.get(SURE, []), *(zlib.crc32(s.encode()) for s in found)})
@@ -2693,7 +2549,7 @@ def main(argv=None):
         show('짝이 어긋난 고침. 제외하신 것과 이어졌거나, 짝이 되는 고침이 아직 승인되지 않았다', after_refusal(table))
         if blocking(table):
             print('  '+AGAIN)
-        show('추천과 다르게 정하셨거나 미루셨는데 그대로 남은 것', against(table)+swayed(table))
+        show(HEAR, against(table))
         show('정하셨는데 바뀌는 것이 없는 물음', unwritten(table, True))
         left = [str(n) for n, q in numbered(table, '정할것') if hers(q) and not str(q.get('답') or '').strip()]
         if left and '전부' in re.split(r'\s*,\s*', (a.ok or '').strip()):
@@ -2732,7 +2588,7 @@ def main(argv=None):
         if moved := [f'{r[0]} {r[1]}→{r[5]}' for r in by_dept(table, after)[:-2] if r[1] != r[5]]:
             print('사업 수가 달라지는 부서:', ', '.join(moved))
         notes = Path(book.path).with_suffix('.기록.json')
-        saved = workbook(table, xlsx, tasks, after, people(book), load_json(notes).get('채운표', ()) if notes.is_file() else ())
+        saved = workbook(table, xlsx, tasks, after, people(book), filled_in(notes))
         table[HELD] = {k: why for k, (_, why) in asking(table).items()}
         if not table[HELD]:
             del table[HELD]

@@ -810,9 +810,11 @@ def against(book, path):
     t, rows, out, none = load_json(policy(path)), review.units(book), [], 0
     for x in t['과제']:
         some = [i for i in x['항목'] if i['갈래'] in ('의무', '바뀜') or i.get('신규') and i['갈래'] == '학교']
-        if some and x['번호'][0].isdigit():
+        if not x['번호'][0].isdigit():          # 비전과 정책방향은 이름이 바뀐 것만. 앞장의 그림에 옛것이 남기 쉽다
+            some = [i for i in some if x['번호'] == '방향' and i['갈래'] == '바뀜']
+        if some:
             out.append(f"\n{x['번호']} {x['이름']} ({x['쪽']}쪽)")
-        for i in some if x['번호'][0].isdigit() else ():
+        for i in some:
             found = {}
             for w in i.get('찾을말') or []:
                 for at, said, key in rows:

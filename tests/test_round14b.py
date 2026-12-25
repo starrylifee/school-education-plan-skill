@@ -84,23 +84,17 @@ READ = [
 
 @pytest.mark.parametrize('ask, tip, want, said', [(ask, tip, want, s) for ask, tip, want, some in READ for s in some.split('|')])
 def test_the_other_choice_is_not_a_yes(ask, tip, want, said):
-    """물음에 나온 다른 쪽을 고르신 답에 '합시다'만 붙어도 추천을 따르신 것으로 읽었다. 사업 이름에 든 글자는 거절이 아니다."""
-    assert sheet.stance({'물음': ask, '추천': tip, '답': said}) == want
-
-
-def test_naming_one_of_two_programs_is_not_a_yes_to_both():
-    programs = [program('1-1', '별빛 관찰하기', '하늘부', '0/2-0/3', '숲부'), program('1-2', '구름 기록하기', '하늘부', '0/4-0/5', '숲부')]
-    ask = {'물음': '별빛 관찰하기(1-1)와 구름 기록하기(1-2)를 숲부로 옮길까요?', '추천': '두 사업을 옮긴다.'}
-    assert [sheet.stance({**ask, '답': s}, programs) for s in ('별빛 관찰하기는 옮겨 주세요', '별빛 관찰하기와 구름 기록하기를 옮겨 주세요', '옮겨 주세요')] == ['모름', '따름', '따름']
+    """물음에 나온 다른 쪽을 고르신 답에 '합시다'만 붙어도 추천을 따르신 것으로 읽었다. 여기 적은 뜻(want)을 규칙으로 가리려다 거듭 틀려, 풀어 적으신 답은 모두 AI가 읽는다."""
+    assert sheet.stance({'물음': ask, '추천': tip, '답': said}) == ('따름' if said in ('네', '나중에 정함') else '다름'), want
 
 
 @pytest.mark.parametrize('ask, tip, said, old, new, stopped', [
-    (CHOICE, '2학기에 한다.', '1학기에 합시다', '1학기에 운영한다.', '2학기에 운영한다.', True), (CHOICE, '2학기에 한다.', '2학기에 합시다', '1학기에 운영한다.', '2학기에 운영한다.', False),
+    (CHOICE, '2학기에 한다.', '1학기에 합시다', '1학기에 운영한다.', '2학기에 운영한다.', True),
     ('간식비(1-1)를 '+SPLIT, '학교 예산으로 한다.', '수익자 부담으로 합니다', '간식비는 수익자 부담이다.', '간식비는 학교 예산이다.', True),
     ('학부모 상담(1-1)을 몇 월에 할까요?', '5월에 학부모 상담을 한다.', '9월에 합니다', '상담한다.', '학부모 상담을 9월에 한다.', False)])          # 답대로 고쳐 두었다
-def test_a_line_written_for_the_other_choice_stops_the_plan(ask, tip, said, old, new, stopped):
+def test_a_line_written_for_the_other_choice_is_pointed_at(ask, tip, said, old, new, stopped):
     t = plan([('하늘부', '0/1-0/3')], [program('1-1', '학교자율시간', '하늘부', '0/2-0/3')], [{'사업': '1-1', '작업': '바꾸기', '위치': '0/3', '지금': old, '바꿀': new, '왜': '협의록'}], [{'물음': ask, '추천': tip, '답': said}])
-    assert bool(sheet.against(t)) == stopped
+    assert ('고침 1' in sheet.against(t)[0]) == stopped
 
 
 # ── 정하셔도 바뀌는 것이 없는 물음 ──
@@ -110,10 +104,10 @@ MAKE = '학교자치협의체를 새로 만들까요?'
 
 @pytest.mark.parametrize('ask, tip, said, fixes, told', [
     (MAKE, '만든다.', '', [], '추천대로 정하셔도'), (MAKE, '만든다.', '네', [], '추천대로 정하셔도'), (MAKE, '만든다.', '', [{**NEW, '확인': '제외'}], '추천대로 정하셔도'), (MAKE, '만든다.', '', [{**NEW, '작업': '메모', '지금': '연다.'}], '추천대로 정하셔도'),
-    (MAKE, '만든다.', '', [NEW], ''), (MAKE, '만들지 않는다.', '', [], ''), (MAKE, '만든다.', '만들지 맙시다', [], ''), (MAKE, '예산을 받으면 만든다.', '', [], ''), (MAKE, '만들지 않는다.', '만들어 주세요', [], '말씀대로 고친 것이 없는'),
+    (MAKE, '만든다.', '', [NEW], ''), (MAKE, '만들지 않는다.', '', [], ''), (MAKE, '만든다.', '만들지 맙시다', [], ''), (MAKE, '예산을 받으면 만든다.', '', [], ''), (MAKE, '만들지 않는다.', '만들어 주세요', [], ''),
     ('교내 운동 모임을 새로 시작할까요?', '시작한다.', '', [], '추천대로 정하셔도'), ('가을 운동회를 새해에도 열까요?', '연다.', '', [], ''), ('앞장의 그림을 언제 바꿀까요?', '부서 글이 돌아온 뒤 바꾼다.', '', [], ''),
     ('앞장의 특색활동 1, 2를 두 부서 계획에도 넣을까요?', '그렇게 넣는다.', '', [], '추천대로 정하셔도'), ('앞장의 특색활동 1, 2를 두 부서 계획에도 넣을까요?', '그렇게 넣는다.', '', [{'작업': '베끼기', '위치': '0/1', '뒤에': '0/5', '지금': '숲속 학교'}], ''),
-    ('별빛 관찰하기(1-1)와 구름 기록하기(1-2)를 합칠까요?', '합치지 않는다.', '합쳐 주세요', [], '말씀대로 고친 것이 없는')])
+    ('별빛 관찰하기(1-1)와 구름 기록하기(1-2)를 합칠까요?', '합치지 않는다.', '합쳐 주세요', [], '')])
 def test_a_yes_that_changes_nothing_is_told(ask, tip, said, fixes, told):
     """'협의체를 만들까요?'에 만들자고 추천하고 넣을 글은 적지 않으면, 승인하셔도 계획서에는 아무것도 들어가지 않는다."""
     programs = [program('1-1', '별빛 관찰하기', '하늘부', '0/2-0/3'), program('1-2', '구름 기록하기', '하늘부', '0/4-0/5')]
@@ -178,17 +172,38 @@ def school2(tmp_path, monkeypatch):
     return School()
 
 
-def test_a_draft_follows_a_different_answer(school2, capsys):
-    """'옮기지 말고 두세요'라고 답하셨으면, 확인 칸이 비어 있어도 초안에서 옮기지 않는다. 사업표의 확인은 비워 두고 알린다."""
+def test_an_answer_in_other_words_waits_until_it_is_read(school2, capsys):
+    """'옮기지 말고 두세요', '네, 하던 대로 합시다'처럼 풀어 적으신 답이 있으면, 읽고 맞춰 보았다고 적기 전에는 초안도 확정본도 만들지 않는다. 물음과 추천, 답, 남은 옮기기를 나란히 보여 준다."""
     school2.go('초안', '--draft')
     assert '별빛' in school2.said('초안', '숲부') and school2.told('초안', '하늘부') == ['숲부로 옮긴다.']
-    school2.write('초안', ('1', '별빛', '답', '옮기지 말고 하늘부에 두세요'))
-    capsys.readouterr()
+    for said in ('옮기지 말고 하늘부에 두세요', '네, 하던 대로 합시다'):
+        school2.write('초안', ('1', '별빛', '답', said))
+        capsys.readouterr()
+        with pytest.raises(Problem, match='맞춰 보았다고 적지 않았습니다'):
+            school2.go('초안2', '--draft')
+        assert said in (out := capsys.readouterr().out) and '하늘부 → 숲부' in out and '--sure' in out
+        with pytest.raises(Problem, match='정하신 것과 반대로'):
+            school2.go('v02', '--ok', '전부', '--go')
+    sheet.main([str(school2.table), '--no', '사업1'])
+    sheet.main([str(school2.table), '--sure', '정할것1'])
     school2.go('초안2', '--draft')
-    assert '별빛' in school2.said('초안2', '하늘부') and '별빛' not in school2.said('초안2', '숲부') and '날마다' in school2.said('초안2', '하늘부')
-    assert "초안에 넣지 않은 것" in (out := capsys.readouterr().out) and '하늘부에 두세요' in out and load_json(school2.table)['사업'][0]['확인'] == ''
-    with pytest.raises(Problem, match='정하신 것과 반대로'):
-        school2.go('v02', '--ok', '전부')
+    assert '별빛' in school2.said('초안2', '하늘부') and '별빛' not in school2.said('초안2', '숲부') and '날마다' in school2.said('초안2', '하늘부') and school2.told('초안2', '하늘부') == ['네, 하던 대로 합시다']
+
+
+def test_a_yes_in_other_words_is_written_down_as_a_yes(school2):
+    """'숲부로 옮겨 주세요'는 읽고 --ok 정할것1로 적으면 추천대로가 된다. 말씀을 함께 전하면서 한 번에 적어도 된다."""
+    school2.go('초안', '--draft')
+    school2.write('초안', ('1', '별빛', '답', '숲부로 옮겨 주세요'))
+    school2.go('v02', '--ok', '전부,정할것1')
+    assert '별빛' in school2.said('v02', '숲부') and load_json(school2.table)['정할것'][0]['답'] == '추천대로'
+
+
+def test_a_no_to_something_new_does_not_slip_in(tmp_path):
+    """새 일을 '만들지 맙시다'라고 하셨는데, 물음과 이어진 줄을 도구가 찾지 못해 그 일을 넣는 고침이 말없이 들어갔다. 찾지 못해도 멈춘다."""
+    t = plan([('하늘부', '0/1-0/3')], [program('1', '별빛 관찰하기', '하늘부', '0/2-0/3')], [{'사업': '1', '작업': '넣기', '위치': '0/3', '바꿀': '학기마다 한 번 모인다.', '왜': '협의록'}], [{'물음': '또래 모둠 대항전을 새로 시작할까요?', '추천': '시작한다.', '답': '만들지 맙시다'}])
+    assert '찾지 못함' in sheet.against(t)[0]
+    t['정할것'][0]['답'] = '나중에 정함'
+    assert not sheet.against(t)          # 미루신 것은 추천에 맞춰 적어 둔 것이 있을 때만 알린다
 
 
 def test_a_draft_does_not_say_what_was_refused(school2):

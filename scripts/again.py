@@ -10,6 +10,7 @@
 
 멈추는 때와 잇는 법
   확인이 빈 고침이나 짝이 어긋난 고침이 있을 때. 글을 고친 고침은 확인이 비워진다. 이번에 바뀌었거나 새로 생긴 것은 '--ok 전부'로도 승인되지 않으니, 선생님께 보이고 번호로 적는다.
+  '네, 하던 대로 합시다'처럼 풀어 적으신 답을 읽고 맞췄다고 적지 않았을 때(초안도). 추천대로면 --ok 정할것3, 다르게 정하신 것이면 고침을 맞춘 다음 --sure 정할것3으로 적는다.
   쪽을 넘긴 사업이나 새로 생긴 빈 쪽이 남았을 때. 판정 파일을 고치고 --to에 새 이름을 준다.
   한글이 뜨지 않을 때. 부서 파일은 칸을 맞추기 전 것으로 '…_부서파일_칸맞춤전'에 만들어 둔다. 한글이 뜨면 같은 명령을 그대로 다시 한다.
   그대로 두기로 했으면 같은 명령에 --go를 붙인다. 짝이 어긋난 고침은 글이 사라지므로 --go로 넘어가지 않고, 선생님께 다시 여쭈어 그 번호를 --sure로 적어야 한다. 한글이 뜨지 않아 멈췄으면 같은 명령을 그대로 다시 한다. 이미 만든 파일 다음부터 이어 간다.
@@ -53,11 +54,10 @@ def judged(a, parts, sheet, step):
     if odd:
         raise Problem("짝이 어긋난 채로 반영하면 위에 적은 대로 글이 사라지거나 두 번 나옵니다. 선생님께 보이고 '--ok 고침12'나 '--no 고침12'처럼 번호로 짝을 맞춘 다음 다시 하세요. "+table.AGAIN+' --go로는 넘어가지 않습니다.')
     clash = table.against(t)
-    table.show('추천과 다르게 정하셨거나 미루셨는데 그대로 남은 것', clash)
-    table.show('추천과 다르게 정하신 물음과 이어진 듯한 고침', table.swayed(t))
+    table.show(table.HEAR, clash)
     table.show('정하셨는데 바뀌는 것이 없는 물음', table.unwritten(t, True))
     if clash:
-        raise Problem('이대로 반영하면 정하신 것과 반대로 될 수 있습니다. 답과 맞지 않는 고침과 옮기기를 --no로 빼거나 판정 파일에서 고친 다음 다시 하세요. 읽어 보고 답과 맞으면 --sure 정할것3처럼 그 번호를 적습니다.')
+        raise Problem(f'풀어 적으신 답 {len(clash)}개를 맞춰 보았다고 적지 않았습니다. 이대로 반영하면 정하신 것과 반대로 될 수 있습니다. 위에 적은 대로 하나씩 읽고 맞춘 다음, 추천대로면 --ok 정할것3, 다르게 정하신 것이면 --sure 정할것3을 붙여 다시 하세요. --go로는 넘어가지 않습니다.')
     if waiting and not a.go:
         raise Problem("위의 것을 선생님께 보이고 '--ok 고침12,고침15'나 '--no 고침12'처럼 번호로 적어 다시 하세요. 그것을 빼고 만들어 보려면 --go를 붙입니다.")
 
@@ -68,11 +68,14 @@ def drafted(a, parts, sheet, step, draft):
     table.main([str(a.table), '--merge', *parts])
     step(2, '사업표 검사')
     table.main([str(a.table), a.book, a.policy, sheet])
-    t, out = table.drafted_as(load_table(a.table))
+    t = load_table(a.table)
+    if clash := [said for n, said, _ in table.conflicts(t) if not table.puts_off(dict(table.numbered(t, '정할것'))[n])]:
+        table.show(table.HEAR, clash)
+        raise Problem(f'풀어 적으신 답 {len(clash)}개를 맞춰 보았다고 적지 않았습니다. 위에 적은 대로 하나씩 읽고 맞춘 다음, table.py {a.table.name}에 --ok나 --sure로 적고 같은 명령을 다시 하세요.')
+    t, out = table.drafted_as(t)
     for key in (table.UNSEEN, table.HELD):
         t.pop(key, None)
     table.show('초안에 넣지 않은 것. 뺄 것이면 --no 고침12,사업1-2-3-1처럼 사업표에도 적으세요', out)
-    table.show('추천과 다르게 정하신 물음과 이어진 듯한 고침', table.swayed(t))
     if odd := table.blocking(t):
         table.show('짝이 어긋난 고침', odd)
         raise Problem("제외하신 것과 짝이 맞지 않는 고침이 있습니다. 위에 적은 대로 '--no 고침12'처럼 짝까지 빼거나 판정 파일에서 고친 다음 다시 하세요.")
@@ -88,7 +91,7 @@ def main(argv=None):
     ap.add_argument('--parts', nargs='+', help='합칠 판정 파일들')
     ap.add_argument('--ok')
     ap.add_argument('--no')
-    ap.add_argument('--sure', help='짝이나 답과 어긋난다고 알린 것을 다시 여쭈어 그대로 하기로 하셨을 때. 고침12,정할것3')
+    ap.add_argument('--sure', help='풀어 적으신 답을 읽고 고침을 맞췄을 때(정할것3). 짝이 어긋난다고 알린 것을 다시 여쭈어 그대로 하기로 하셨을 때(고침12)')
     ap.add_argument('--draft', action='store_true', help='확인을 기다리지 않고 추천대로 모두 넣은 초안을 만든다. 부서 안내문에도 초안이라고 적힌다')
     ap.add_argument('--go', action='store_true', help='멈춘 까닭을 보았고 그대로 이어 갈 때')
     ap.add_argument('--color', choices=['빨간', '파란'], default='빨간', help='바뀐 글의 색. 계획서에 원래 빨간 글씨가 많으면 파란')

@@ -20,7 +20,7 @@ from pathlib import Path
 import re
 
 import apply
-from hwpx import P, Book, Problem, address, blank, cell_text, cells_of, cli, covers, find_once, in_charge, load_table, named_people, nodes_at, outer_tables, own_text, passages, resolve, save_part, spans, spots, squeeze, text, tool_part
+from hwpx import P, Book, Problem, address, blank, cell_text, cells_of, cli, covers, find_once, in_charge, load_table, named_people, nodes_at, outer_tables, own_text, particle, passages, resolve, save_part, spans, spots, squeeze, text, tool_part
 from outline import plain_code
 from review import KIND
 
@@ -87,6 +87,11 @@ def renumbered(now, old, new):
 OTHER = object()          # 이름 칸에 있는데 어느 사업인지 모르는 줄
 
 
+def josa(word, tail):
+    """받침에 맞는 조사를 붙인 말. 부서가 그대로 읽는 까닭에 쓴다."""
+    return word+(particle(word, tail)[0] or {'을': '을(를)', '으로': '(으)로'}[tail])
+
+
 class Listing:
     """사업이 적힌 표 하나. entries는 [(행, 열, 몇째 줄, 사업)], owner는 {이름 칸: [줄마다 딸린 사업, 모르는 줄이면 OTHER]}다."""
     def __init__(self, match, at, tbl, homes, dept=''):
@@ -98,7 +103,7 @@ class Listing:
                 self.rows.setdefault(k, []).append((r, c))
         self.unsure, self.heads, found = [], {}, defaultdict(dict)          # found는 {(행, 사업): {(열, 줄들): 닮은 정도}}
         for (r, c), said in self.lines.items():
-            near = {dept} if dept else {homes[s] for k in self.rows[r] for s in (self.said[k], *(squeeze(w)[0] for w in self.lines[k] if len(w) < 30)) if s in homes}
+            near = {dept} if dept else {homes[s] for k in self.rows[r] for s in ([self.said[k]] if self.said[k] in homes else [squeeze(w)[0] for w in self.lines[k] if len(w) < 30]) if s in homes}
             whole = match(''.join(said), near) if 1 < len(said) < 4 else (None, ())
             each = [match(s, near) for s in said]
             if whole[0] is not None and whole[1] > max((rate for x, rate in each if x is not None), default=0):          # 이름 하나를 두 줄에 나눠 적은 칸
@@ -143,11 +148,20 @@ class Listing:
         """줄을 빼도 될 만큼 같은 이름인가. 똑같거나, 번호까지 같거나, '운영 계획'만 더 붙었으면 그렇다."""
         return self.rates.get((r, c, id(x)), 0) >= 1
 
+    def one_dept(self, k):
+        """부서 하나만 적은 칸인가. 좁은 칸에는 '과학' / '정보부'처럼 이름 하나를 두 줄에 나눠 적기도 한다. 사업마다 적은 것이 아니다."""
+        said = self.said[k].removesuffix('장')
+        return said in self.homes or said+'부' in self.homes and not all(squeeze(s)[0]+'부' in self.homes for s in self.lines[k])
+
     def beside(self, r, c):
         """이름 칸의 줄마다 부서나 담당, 쪽을 나란히 적은 같은 행의 칸들. 줄 수만 같은 과제나 운영 내용 칸은 아니다."""
         n = len(self.lines[r, c])
-        return [k for k in self.rows[r] if k[0] == r and k[1] not in self.names and len(self.lines[k]) == n > 1 and tall(self.grid[k]) == tall(self.grid[r, c])
+        return [k for k in self.rows[r] if k[0] == r and k[1] not in self.names and len(self.lines[k]) == n > 1 and tall(self.grid[k]) == tall(self.grid[r, c]) and not self.one_dept(k)
                 and (all(squeeze(s)[0] in self.homes for s in self.lines[k]) or re.search('담당|쪽|페이지|부서', self.heading(k[1])))]
+
+    def shared(self, r, c):
+        """사업이 하나뿐인 이름 칸과 나란한 담당과 쪽의 칸들. 이름 칸에 새 사업의 줄을 더하면 그 사업의 담당과 쪽으로도 읽힌다."""
+        return [k for k in self.rows[r] if k[0] == r and k[1] not in self.names and self.lines[k] and len(self.lines[r, c]) == 1 and tall(self.grid[k]) == tall(self.grid[r, c]) and re.search('담당|쪽|페이지', self.heading(k[1]))]
 
     def calendar(self):
         """때를 앞 칸에 적은 일정표인가. 사업을 합쳐도 그 행사는 그대로 열리기도 한다."""
@@ -479,13 +493,15 @@ class Follow:
         """이 표의 그 열에서 dept를 어떻게 적는가. '영양/보건'을 '보건'이라고 적은 표에는 그대로 '보건'이라고 적는다. '숲부, 바다부'처럼 다른 부서와 함께 적은 칸에서는 배우지 않는다."""
         if (new := self.dept_word(dept)) != dept:
             return new
-        words, others = set(re.findall('[가-힣]{2,}', dept)), [k for k, d in self.homes.items() if d != dept and k not in squeeze(dept)[0]]
-        def once(k):         # 사업마다 줄을 나눠 '숲부 / 숲부'라고 적은 칸이면 한 번만
-            return next(iter(some)) if len(some := {' '.join(s.split()) for s in seen.lines[k]}) == 1 else cell_text(seen.grid[k], ' ')
+        words, same = set(re.findall('[가-힣]{2,}', dept)), squeeze(dept)[0]
+        others = set(self.homes)-{same}
+
+        def once(k):         # 사업마다 줄을 나눠 '숲부 / 숲부'라고 적은 칸이면 한 번만. 줄마다 말이 다르면 부서 하나를 부르는 말이 아니다
+            return next(iter(some)) if len(some := {' '.join(s.split()) for s in seen.lines[k]}) == 1 else dept if seen.said[k] == same else ''
 
         said = Counter(once(k) for e in seen.entries if e[3]['부서'] == dept and id(e[3]) not in self.away for k in seen.rows[e[0]]
-                       if k[1] == c and words & set(re.findall('[가-힣]{2,}', cell_text(seen.grid[k], ' '))) and not any(o in seen.said[k] for o in others))
-        return said.most_common(1)[0][0] if said else next((once(k) for k, q in seen.grid.items() if k[1] == c and seen.said[k] == squeeze(dept)[0]), dept)
+                       if k[1] == c and words & set(re.findall('[가-힣]{2,}', cell_text(seen.grid[k], ' '))) and not any(o in seen.said[k].replace(same, '¦') for o in others) and once(k))
+        return said.most_common(1)[0][0] if said else next((once(k) for k, q in seen.grid.items() if k[1] == c and seen.said[k] == same), dept)
 
     def short_names(self, seen):
         """부서를 '교무', '과학정보'처럼 줄여 적은 열마다 {부서: 그 열에서 부르는 말}. 제목이 부서나 담당인 열만 본다."""
@@ -517,7 +533,7 @@ class Follow:
     def why(self, some, what):
         """부서가 읽을 까닭. 어디로 갔는지까지 적는다."""
         to = ', '.join(dict.fromkeys(self.goal(x) for x in some if id(x) in self.away))
-        return f"{'·'.join(dict.fromkeys(x['이름'] for x in some))}을(를) {to+'(으)로 옮겨' if to else '다른 사업에 합치거나 없애'} {what}."
+        return f"{josa('·'.join(dict.fromkeys(x['이름'] for x in some)), '을')} {josa(to, '으로')+' 옮겨' if to else '다른 사업에 합치거나 없애'} {what}."
 
     # ── 목록 고치기 ──
     def covers(self):
@@ -627,7 +643,7 @@ class Follow:
                     drafts[k] = [t for t in draft(k) if t[0] in keep]
                     by_cell[k] += some
                 for k in seen.grid:
-                    if k[0] == r and k[1] not in seen.names and k not in together and len(seen.lines[k]) > 1 and (BLANKED.search(seen.heading(k[1])) or len(seen.lines[k]) == len(now) and not GROUP.search(seen.heading(k[1]))):
+                    if k[0] == r and k[1] not in seen.names and k not in together and len(seen.lines[k]) > 1 and not seen.one_dept(k) and (BLANKED.search(seen.heading(k[1])) or len(seen.lines[k]) == len(now) and not GROUP.search(seen.heading(k[1]))):
                         self.tell(f'{seen.at}:{r},{k[1]}', f"이 칸에 여러 줄이 있습니다. {names}에 딸린 것이 남지 않았는지 보세요.")
             elif free:
                 gone.add(r)
@@ -655,7 +671,8 @@ class Follow:
                     continue
                 last_line = max(n for n, v in enumerate(seen.owner[r, c]) if v is y)
                 side.update(dict.fromkeys(seen.beside(r, c), (r, c)))
-                for cell, line in ((r, c), self.line_of(x, seen.lines[r, c][k], fresh.get(id(x)))), *((q, self.dept_word(self.goal(x)) if all(squeeze(s)[0] in self.homes for s in seen.lines[q]) else None) for q in seen.beside(r, c)):
+                shared = [q for q in seen.shared(r, c) if not in_charge(self.goal(x), said := cell_text(seen.grid[q], ' ')) or named_people(said)]          # '숲부장'처럼 부서만 적은 칸은 그대로 맞다
+                for cell, line in ((r, c), self.line_of(x, seen.lines[r, c][k], fresh.get(id(x)))), *((q, self.dept_word(self.goal(x)) if all(squeeze(s)[0] in self.homes for s in seen.lines[q]) else None) for q in seen.beside(r, c)), *((q, None) for q in shared):
                     if line is None:
                         self.tell(f'{seen.at}:{r},{cell[1]}', f"'{self.name(x)}'의 줄을 새로 넣었습니다. 이 칸에도 같은 자리에 한 줄을 넣어 나란히 맞추세요.")
                         continue
@@ -684,7 +701,7 @@ class Follow:
                           + (f" 앞 행의 '{', '.join(more)}'에 드는 사업이 아니면 맨 앞에 과제 이름을 한 칸 더 적습니다." if more else ' 빈칸에 과제를 적으세요.'))
                 continue
             where = f"{x['부서']}에서 들여와" if x.get('범위') else '새로 넣어'
-            self.add(x, '행 넣기', f'{seen.at}:{r}', '', ' | '.join(values), f"{self.name(x)}을(를) {where} {what}에 적는다.", ran if id(x) in fresh else None)          # 번호는 함께 드나든 사업에 따라 달라진다
+            self.add(x, '행 넣기', f'{seen.at}:{r}', '', ' | '.join(values), f"{josa(self.name(x), '을')} {where} {what}에 적는다.", ran if id(x) in fresh else None)          # 번호는 함께 드나든 사업에 따라 달라진다
             if blanks:
                 self.tell(f'{seen.at}:{r}', f"아래에 넣는 '{self.name(x)}'의 줄에서 {', '.join(blanks)} 칸은 비어 있습니다. 아는 것이면 채우세요.")
         for (r, c, k), (old, new) in marks.items():
@@ -712,8 +729,9 @@ class Follow:
             if new == now:
                 continue
             some = list({id(x): x for x in (*by_cell[r, c], *shifted)}.values())
-            out, came = [x for x in some if id(x) in leaving], [x for x in some if any(x is y for y, _ in inserts)]
-            why = ' '.join(filter(None, (self.why(out, f'{what}에서 뺀다') if out else '', f"{', '.join(self.name(x) for x in came)}을(를) {what}에 적는다." if came else '', self.why(shifted, '앞쪽 표의 부서를 맞춘다') if shifted else ''))) or '사업이 드나들어 목록의 번호를 잇는다.'
+            here = {id(x) for x in seen.owner.get((r, c), ())}          # 이 칸에 적혀 있던 사업들. 받는 부서의 표지에서는 옮긴 사업이 빠지는 것이 아니라 들어온다
+            out, came = [x for x in some if id(x) in leaving and id(x) in here], [x for x in some if any(x is y for y, _ in inserts) and id(x) not in here]
+            why = ' '.join(filter(None, (self.why(out, f'{what}에서 뺀다') if out else '', f"{josa(', '.join(self.name(x) for x in came), '을')} {what}에 적는다." if came else '', self.why(shifted, '앞쪽 표의 부서를 맞춘다') if shifted else ''))) or '사업이 드나들어 목록의 번호를 잇는다.'
             if fix := self.touched(seen, r, c):
                 if fix['작업'] == '바꾸기' and new[:len(now)] == now:          # 다른 줄의 글만 고치는 칸이면 끝에 줄을 더해도 된다
                     self.add(some[0], '넣기', f'{seen.at}:{r},{c}', '', '\n'.join(new[len(now):]), why, some)

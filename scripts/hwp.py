@@ -562,6 +562,17 @@ def thin_pages(path):
     return {t for t in pages if 0 < len(t) < 40}
 
 
+def drawn(path, said):
+    """글이 거의 없는 쪽의 글 said 가운데, 곁에 그림이 있어 빈 쪽이 아닌 것"""
+    out = set()
+    for _, root in each_section(path) if said else ():
+        tops = root.findall(P+'p')
+        for i, p in enumerate(tops):
+            if (t := re.sub(r'\s', '', text(p))) and (hit := [s for s in said if s.startswith(t[:14]) or t.startswith(s[:14])]) and any(next(q.iter(P+'pic'), None) is not None for q in tops[max(0, i-2):i+3]):
+                out.update(hit)
+    return out
+
+
 def quoted(titles):
     return ', '.join(f'"{" ".join(s.split())[:24]}"' for s in list(titles)[:12])
 
@@ -583,6 +594,18 @@ def cut_cells(path, pages, record=None):
     return out
 
 
+def covering(path, record):
+    """글을 고친 사업 가운데, 글 위에 그림이나 도형을 얹어 둔 것. 줄 수가 달라지면 글만 움직이고 그림은 제자리에 있어 글을 가린다. 글의 자리만으로는 가렸는지 알 수 없어 눈으로 볼 곳을 알린다."""
+    fixed, out = {r.get('사업') for r in record.get('고침', []) if r.get('작업') not in ('메모', '참고', '모두 바꾸기')}, Counter()
+    for sec, root in each_section(path) if fixed-{'', None} else ():
+        tops = root.findall(P+'p')
+        for x in record.get('사업', []):
+            if (x['번호'] or x['이름']) in fixed:
+                out[f"{x['번호']} {x['이름'][:16]}".strip()] += sum(o.tag != P+'tbl' and o.get('textWrap') == 'IN_FRONT_OF_TEXT' and pos.get('treatAsChar') == '0' for s, lo, hi in spans(x.get('범위')) if s == sec
+                                                                     for p in tops[lo:hi] for pos in p.iter(P+'pos') for o in [pos.getparent()])
+    return [f'{name}({n}개)' for name, n in out.items() if n]
+
+
 def tell(path, old_path, names, after, before, edited, fitted=False, sent=(), spots=None):
     """살핀 것을 알린다. path는 새 문서, old_path는 직전 문서. edited는 글이 바뀐 토막들(처음 바뀐 문단). fitted면 fit이 고칠 수 있는 것은 이미 고친 문서고, sent는 거기서 새 쪽으로 보낸 토막들이다.
     spots는 토막마다의 고치기 전 범위다. 사람이 고쳐야 할 것이 남았으면 참을 돌려준다."""
@@ -596,6 +619,8 @@ def tell(path, old_path, names, after, before, edited, fitted=False, sent=(), sp
         print(f'글이 달라졌거나 밀린 쪽 {len(moved)}개' + (f' (첫 쪽 {moved[0]})' if moved else ''))
         notes = Path(path).with_suffix('.기록.json')
         record = load_json(notes) if notes.is_file() else {}
+        if some := covering(path, record):
+            print(f"글 위에 그림이나 도형을 얹어 둔 사업 가운데 글을 고친 것 {len(some)}개. 줄이 움직여 그림이 글을 가리지 않는지 그 쪽을 눈으로 보세요. {', '.join(some[:15])}")
         covers_ = [squeeze(v)[0] for v in record.get('새부서표지', {}).values()]          # 일부러 세운 새 부서의 표지
         fresh = [(f"{x['번호']} {x['이름']}".strip(), spans(x['범위'])) for x in record.get('사업', []) if x.get('범위') and not x.get('처음범위')]          # 새로 넣은 사업은 견줄 앞 모양이 없어 lengths에 없다
         empty = [n for n in newly_empty(old, new) if not (new[n-1] and any(squeeze(new[n-1])[0] in c or c in squeeze(new[n-1])[0] for c in covers_ if c))]
@@ -683,7 +708,9 @@ def check_folder(a):
             ok, value = done[f]
             r = whole(f, out[f], value) if ok else None
             if r and not broken(r):
-                thin = [] if f.stem == '앞장과 부록' else [f"{n}쪽('{s[:14]}')" for n, s in enumerate(value, 1) if 1 < n < len(value) and len(s) < 40 and (s or n > 2) and not NOTE_PAGE.fullmatch(squeeze(s)[0])]
+                bare = [] if f.stem == '앞장과 부록' else [(n, s) for n, s in enumerate(value, 1) if 1 < n < len(value) and len(s) < 40 and (s or n > 2) and not NOTE_PAGE.fullmatch(squeeze(s)[0])]
+                full = drawn(f, [s for _, s in bare if s])
+                thin = [f"{n}쪽('{s[:14]}')" for n, s in bare if s not in full]
                 print(f"정상  {f.stem}  {len(value)}쪽, 표 {r['tables']}개"+f". 거의 빈 쪽 {', '.join(thin[:20])}{f' 외 {len(thin)-20}쪽' if len(thin) > 20 else ''}: 표나 글이 길어져 밀린 것이면 앞의 빈 줄을 빼세요."*bool(thin))
             elif not ok and STUCK in str(value):
                 print(f'?  {f.stem}: 한글이 뜨지 않아 보지 못했습니다.')

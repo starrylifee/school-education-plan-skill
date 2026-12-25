@@ -876,7 +876,10 @@ def make_paragraph(like, value, colors):
     p.set('columnBreak', '0')
     runs = [r for r in like.findall(P+'run') if any((t.text or '').strip() for t in r.findall(P+'t'))]
     runs = runs or like.findall(P+'run')
-    cid = runs[0].get('charPrIDRef', '0') if runs else '0'
+    said = Counter()          # 앞의 두어 글자만 굵은 문단을 본떠 모두 굵게 만들지 않게, 가장 많이 쓰인 모양을 따른다
+    for r in runs:
+        said[r.get('charPrIDRef', '0')] += len(''.join(''.join(t.itertext()) for t in r.findall(P+'t')).strip())
+    cid = max(said, key=said.get, default='0')
     run = ET.SubElement(p, P+'run', charPrIDRef=colors.marked(cid) if colors else cid)
     ET.SubElement(run, P+'t').text = value
     return p
