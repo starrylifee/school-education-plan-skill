@@ -7,7 +7,7 @@ import copy
 import math
 import re
 
-from hwpx import H, P, between, blank, cells_of, char_heights, joined, outer_tables, own_text, room_in, skipped, spans, text_width
+from hwpx import H, P, between, blank, cells_of, char_heights, joined, outer_tables, own_text, respace, room_in, skipped, spans, text, text_width
 
 LOOSE = .7          # hwp.py fit이 줄일 수 있는 빈 줄 높이의 비율
 
@@ -142,6 +142,7 @@ def covers(book, depts, programs, laid=True):
 class Ruler:
     def __init__(self, book):
         self.sizes, self.seen, self.filled, self.known = char_heights(book.head), {}, set(), set()
+        self.words, self.boxes = {}, defaultdict(list)          # 표 칸과 글상자에 든 문단 -> 고치기 전의 글, 칸이나 글상자의 글자리 -> 고치기 전의 문단들
         self.fixed = {q.get('id') for q in book.head.iter(H+'paraPr') if any(gap.get('type') in ('FIXED', 'AT_LEAST') for gap in q.iter(H+'lineSpacing'))}
         wide, high = defaultdict(Counter), defaultdict(Counter)
         for root in book.sections.values():
@@ -150,6 +151,9 @@ class Ruler:
                 lines = lines_of(p)
                 if lines:
                     self.seen[p] = lines, text_width(p, self.sizes)
+                    if p.getparent() is not root:
+                        self.words[p] = own_text(p)
+                        self.boxes[p.getparent()].append(p)
                     if not blank(p) and lines[0][4] > 1000:       # 너비가 0으로 적힌 줄이 있다. 그것을 자로 삼으면 빈 줄 하나가 수천 줄이 된다
                         wide[p.get('paraPrIDRef')][lines[0][4]] += 1
                         high[p.get('paraPrIDRef')][lines[0][2]+lines[0][3]] += 1
@@ -259,6 +263,104 @@ def spill(was, now):
                 out[k] += (n := min(over, max(1, math.ceil(more/line))))
                 over -= n
     return dict(out)
+
+
+# ── 제목 상자 ──
+THIN = .7           # 글자를 이보다 더 좁히면 읽기 어렵다
+
+
+def inside(q, shapes):
+    """칸이나 글상자에서 문단 q의 한 줄이 놓이는 너비"""
+    box = next(q.iterancestors(P+'tc', P+'drawText'))
+    if box.tag == P+'tc':
+        size, edge = box.find(P+'cellSz').get('width'), box.find(P+'cellMargin') if box.get('hasMargin') == '1' else next(box.iterancestors(P+'tbl')).find(P+'inMargin')
+    else:
+        size, edge = box.get('lastWidth') or 0, box.find(P+'textMargin')
+    margin = shapes[int(q.get('paraPrIDRef') or 0)].find('.//'+H+'margin')
+    unit = 1 if margin is None or margin.getparent().tag.endswith('}case') else 2          # 옛 단위로 적은 여백은 두 배로 적혀 있다
+    lost = {x.tag.split('}')[1]: int(x.get('value') or 0)//unit for x in margin} if margin is not None else {}
+    return int(size)-sum(int(edge.get(k) or 0) for k in ('left', 'right') if edge is not None)-lost.get('left', 0)-lost.get('right', 0)-max(0, lost.get('intent', 0))
+
+
+class Gauge:
+    """글자 조각의 너비를 어림하는 자. 빈칸과 기호는 한글이 만든 PDF에서 잰 값이다. 한글 한 글자가 크기보다 좁은 글꼴이 있어, 문서에 있는 꽉 찬 줄로 글꼴마다 맞춘다."""
+
+    def __init__(self, book):
+        self.looks, self.full = book.head.find('.//'+H+'charProperties'), {}
+        self.faces = {x.get('id'): x.get('face') or '' for x in next((g for g in book.head.iter(H+'fontface') if g.get('lang') == 'HANGUL'), ())}
+        lines = defaultdict(list)
+        for p in (p for root in book.sections.values() for p in root.iter(P+'p')):
+            found, runs = lines_of(p), [r for r in p.findall(P+'run') if len(r)]
+            if any(int(r.get('charPrIDRef') or 0) >= len(self.looks) for r in runs):          # 목록에 없는 글자 모양
+                continue
+            if len(found) < 2 or found[0][4] < 8000 or any(x.tag != P+'t' or len(x) for r in runs for x in r) or len({self.face(r) for r in runs}) != 1:
+                continue
+            wide = [(c, self.of(r, c)) for r in runs for c in said(r)]
+            for a, b in zip(found, found[1:]):
+                if a[4] < 8000:          # 너비가 0으로 적힌 줄이 있다. 그림 옆의 좁은 줄도 자로 삼지 않는다
+                    continue
+                some = wide[a[0]:b[0]]
+                while some and some[-1][0] == ' ':
+                    some.pop()
+                lines[self.face(runs[0])] += [sum(w for _, w in some)/a[4]]*(len(some) > 11)
+        self.full = {face: min(1.25, max(.95, sorted(rates)[len(rates)//2]/.975)) for face, rates in lines.items() if len(rates) > 11}          # 낱말째 넘어가므로 줄의 97.5%쯤이 찬다
+
+    def look(self, run):
+        return self.looks[int(run.get('charPrIDRef') or 0)]
+
+    def face(self, run):
+        font = self.look(run).find(H+'fontRef')
+        return self.faces.get(font.get('hangul'), '') if font is not None else ''
+
+    def blank(self, run):
+        """빈칸 하나의 너비. '글꼴에 어울리는 빈칸'이면 글꼴의 것을 쓴다."""
+        return int(self.look(run).get('height', '1000'))*(.3 if self.look(run).get('useFontSpace') == '1' else .5)
+
+    def of(self, run, words):
+        look, face = self.look(run), self.face(run)
+        size, wide = int(look.get('height', '1000')), re.match('HY|휴먼', face)          # 이 글꼴들은 가운뎃점과 따옴표가 한글만큼 넓다
+        ratio, gap = (int(x.get('hangul') or usual) if (x := look.find(H+k)) is not None else usual for k, usual in (('ratio', 100), ('spacing', 0)))
+        return ratio*(100+gap)/1e4/self.full.get(face, 1)*sum(self.blank(run) if c == ' ' else size*(1 if ord(c) > 0x2e80 or wide and c in '·‘’“”' else .57 if c.isalnum() else .35) for c in words)
+
+
+def said(run):
+    return ''.join(''.join(t.itertext()) for t in run.findall(P+'t'))
+
+
+def snug(book, ruler, colors, titles):
+    """제목 상자의 글이 이번에 길어져 줄이 늘면 글자를 조금 좁혀 전과 같은 줄 수에 넣는다. THIN보다 좁혀야 하면 줄 수를 하나씩 늘려 본다. 표의 높이는 hwp.py fit이 늘린다. 글상자는 늘어나지 않아 넘친 줄이 보이지 않으므로 글자 크기까지 줄인다.
+    빈칸으로 부서 이름을 밀어 둔 제목은 빈칸부터 맞춘다. titles는 제목이 든 맨 위 문단들이고, ruler는 고치기 전에 만든 자다. 새로 만든 제목은 한 줄에 넣는다."""
+    shapes, gauge = book.head.find('.//'+H+'paraProperties'), None
+    for p in (p for s in sorted(book.sections) for p in book.tops(s) if p in titles):
+        tables = outer_tables(p)
+        boxes = [tc for t in tables if len(t.findall(P+'tr')) <= (3 if len(tables) == 1 else 1) for tc in t.findall(P+'tr/'+P+'tc')] or [*p.iter(P+'drawText')]*(not tables)
+        for box, q in ((box, q) for box in boxes for q in box.findall(P+'subList/'+P+'p')) if len(text(p)) <= 120 else ():
+            runs = [r for r in q.findall(P+'run') if said(r)]
+            if (not changed(q, ruler) or not runs or any(int(r.get('charPrIDRef') or 0) >= len(colors.props) for r in runs) or any(x.tag not in (P+'t', P+'ctrl') or x.tag == P+'t' and len(x) for r in q.findall(P+'run') for x in r)
+                    or any((look := colors.props[int(r.get('charPrIDRef') or 0)].find(H+k)) is None or not look.get('hangul') for r in runs for k in ('ratio', 'spacing'))):
+                continue            # 고치지 않은 글, 탭이나 그림으로 자리를 맞춘 글
+            gauge = gauge or Gauge(book)
+            now, was_ = q.getparent().findall(P+'p'), ruler.boxes.get(q.getparent(), ())
+            before = q if q in ruler.words else was_[now.index(q)] if len(was_) == len(now) else None          # 칸의 글을 통째로 바꾸면 문단이 새것이다. 같은 차례에 있던 문단과 견준다
+            main, old, (lines, _) = max(runs, key=lambda r: len(said(r))), ruler.words.get(before, ''), ruler.seen.get(before, ([], 0))
+            more = gauge.of(main, own_text(q))-gauge.of(main, old)          # 이번에 늘어난 너비
+            if q in ruler.words and (pad := next((r for r in runs if '   ' in said(r)), None)) is not None:
+                respace(q, math.floor(-more/gauge.of(pad, ' ')))
+                more = gauge.of(main, own_text(q))-gauge.of(main, old)
+            tail = said(runs[-1])[len(said(runs[-1]).rstrip(' ')):]          # 끝의 빈칸은 줄을 늘리지 않는다
+            wide, was = sum(gauge.of(r, said(r)) for r in runs)-gauge.of(runs[-1], tail), max(1, len(lines))
+            room = lines[0][4] if lines and lines[0][4] > 1000 else inside(q, shapes)
+            tall = math.inf
+            if box.tag == P+'drawText':          # 함께 든 다른 문단이 차지한 높이는 뺀다
+                tall = next((int(z.get('height')) for k in ('curSz', 'sz', 'orgSz') if (z := box.getparent().find(P+k)) is not None and int(z.get('height') or 0)), 0)-sum(ruler.height(o) for o in now if o is not q)
+            for n in range(was, was+3) if room > 1000 and more > 0 else ():          # 길어지지 않았으면 그대로 들어간다
+                if wide <= room*(.98+.9*(n-1)):
+                    break
+                rate = room*(.95+.9*(n-1))/wide
+                if rate >= THIN or (n+1)*1.5*int(gauge.look(main).get('height', '1000')) > tall:          # 줄을 하나 더 놓을 자리가 없으면 여기서 맞춘다
+                    for r in runs:
+                        r.set('charPrIDRef', colors.narrowed(r.get('charPrIDRef') or '0', round(max(rate, THIN), 2), round(max(.6, min(1, rate/THIN)), 2)))
+                    break
 
 
 # ── 내어쓰기 ──

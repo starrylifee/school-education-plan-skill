@@ -20,8 +20,8 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.worksheet.properties import PageSetupProperties
 
-from hwpx import (CLOSED, H, MARKS, P, Book, Problem, address, cell_text, cli, clip, elsewhere, load_json, masked, new_path, old_marks, outer_tables, own_text, particle, people, save_clip,
-                  spans, squeeze, text, veil)
+from hwpx import (CLOSED, H, MARKS, P, Book, Problem, address, cell_text, cli, clip, elsewhere, load_json, masked, new_path, old_marks, outer_tables, own_text, particle, passages, people, save_clip,
+                  spans, squeeze, veil)
 from standard import retold
 
 
@@ -70,6 +70,12 @@ DONE = {'바꾸기': '문장 고침', '모두 바꾸기': '이름 바꿈', '넣�
         '지우기': '글 뺌', '옮기기': '자리 옮김', '베끼기': '베껴 넣음', '메모': '확인 부탁(메모)', '참고': '참고', '새 사업': '새 사업 넣음'}
 
 
+
+def done_word(r):
+    """엑셀의 '작업' 칸에 적는 말. 묶음 제목만 베낀 것은 앞장의 사업을 실은 것과 갈라 적는다."""
+    return '과제 제목 넣음' if r.get('_제목만') and r.get('작업') == '베끼기' else DONE.get(r.get('작업'), '')
+
+
 EVERYONE = {'전체', '공통'}          # 부서 칸에 이렇게 적으면 모든 부서다
 AGREED = re.compile('(네|넵|예|응|좋아요|좋습니다|그럼|모두|전부|다)*추천(안|하신|해주신)*((대로|으로)(진행|반영|처리|결정|승인|동의|찬성)?'
                     '(요|함|한다|해요?|해?주세요|해?주십시오|하세요|하십시오|하시죠|하죠|하면(됩니다|돼요)|합니다|합시다|할게요|하겠습니다|하기로(함|해요|합니다|했습니다)|'
@@ -101,7 +107,7 @@ def locate(record):
         r['고친사업'] = [seat(at) for at in r.get('곳') or ()] or [r['놓인사업'] if '놓인사업' in r else r.get('사업', '') if r['작업'] == '새 사업' or r['작업'] == '메모' and '/' not in str(r['위치']) else seat(str(r.get('뒤에' if r['작업'] in ('옮기기', '베끼기') else '위치') or ''))]
         if r['작업'] == '옮기기':
             r['보낸사업'] = seat(str(r['위치']), False)
-            depts = homes.get(r['보낸사업'] or r.get('사업'), ['공통'])
+            depts = homes.get(r['보낸사업'] or r.get('사업'), [r.get('떠난부서') or '공통'])
             r['보낸부서'] = next((d for d in depts if d != r.get('부서')), depts[0])
 
 
@@ -205,23 +211,23 @@ def report(folder, dept, record, hidden=()):
     hits = defaultdict(list)            # (사업, 어떻게) -> 고침들. '모두 바꾸기'는 바뀐 곳마다 하나씩 센다
     for r in (*done, *memos):
         for key in r['고친사업'] if not r.get('통째로') else ():          # 사업을 통째로 옮긴 것은 고친 것이 아니다
-            hits[key, r['작업'] if r['작업'] in ('메모', '새 사업') else '고침'].append(r)
+            hits[key, r['작업'] if r['작업'] in ('메모', '새 사업') else '제목' if r.get('_제목만') else '고침'].append(r)
         if r.get('보낸사업') and r['보낸사업'] not in r['고친사업'] and r['보낸부서'] == home.get(r['보낸사업']):
             hits[r['보낸사업'], '보냄'].append(r)
 
     def fate(x):        # (이 사업이 어떻게 되었나, 까닭). 제외하신 제안의 '이유'를 실으면 하지 않은 일을 한 것처럼 읽히므로 반영한 것의 까닭만 적는다
         if x.get('들여옴'):
             return f"앞장의 글을 {'베껴' if x['판정'] == '베끼기' else '옮겨'} 새로 넣음", x.get('이유', '')
-        new, fixed, sent, memo = (hits[x['번호'] or x['이름'], k] for k in ('새 사업', '고침', '보냄', '메모'))
+        new, fixed, sent, memo, hung = (hits[x['번호'] or x['이름'], k] for k in ('새 사업', '고침', '보냄', '메모', '제목'))
         moved = not new and (x['번호'] in {c['번호'] for c in came} or x.get('처음부서', dept) != dept)
-        what = ['새로 넣음']*bool(new)+['옮겨 옴']*moved+[f'{len(fixed)}곳 고침']*bool(fixed)+[f'글 {len(sent)}곳 보냄']*bool(sent)+[f'메모 {len(memo)}개']*bool(memo)
+        what = ['새로 넣음']*bool(new)+['옮겨 옴']*moved+[f'{len(fixed)}곳 고침']*bool(fixed)+['위에 과제 제목을 닮']*bool(hung)+[f'글 {len(sent)}곳 보냄']*bool(sent)+[f'메모 {len(memo)}개']*bool(memo)
         days = [r for r in fixed if re.search('달력|요일|윤년', r.get('왜') or '')]          # 날짜와 다듬은 말의 까닭까지 모두 이어 붙이면 정작 볼 것이 묻힌다. '바뀐 문장' 시트에 모두 있다
         rest = [r for r in fixed if all(r is not q for q in days)]
-        why = [*dict.fromkeys(filter(None, [x.get('이유', '')]*bool(new or moved or x.get('판정') == '그대로')+[r.get('왜', '') for r in (*sorted(rest, key=lambda r: r.get('중요') != '꼭'), *sent, *memo)]))]
+        why = [*dict.fromkeys(filter(None, [x.get('이유', '')]*bool(new or moved or x.get('판정') == '그대로')+[r.get('왜', '') for r in (*sorted(rest, key=lambda r: r.get('중요') != '꼭'), *sent, *hung, *memo)]))]
         return ', '.join(what) or '그대로', '\n'.join([*why[:5], *[f"그 밖의 까닭 {len(why)-5}개는 '바뀐 문장'과 '확인할 것'에"]*(len(why) > 5), *[f'날짜 {len(days)}곳을 새 달력에 맞춤']*bool(days)])
 
     def line(r):        # 바뀐 문장 한 줄의 (사업, 작업, 바꾸기 전, 바꾼 뒤)
-        here, work, said = r.get('사업', ''), DONE.get(r['작업'], r['작업']), r.get('지금', '')
+        here, work, said = r.get('사업', ''), done_word(r) or r['작업'], r.get('지금', '')
         if r['작업'] == '모두 바꾸기' and not re.search('[가-힣A-Za-z]', f"{said}{r.get('바꿀', '')}"):
             work = '수 고침'
         if r['작업'] not in ('옮기기', '베끼기'):
@@ -262,7 +268,7 @@ def report(folder, dept, record, hidden=()):
     every = [q for q in mine if q.get('답') and squeeze(q.get('부서') or '')[0] in EVERYONE]          # 모든 부서가 할 일. 맨 위에 두고 안내문에도 적는다
     sheet(wb, '확인할 것', ['구분', '물음', '추천', '이유', '초안에 넣은 안' if draft else '정한 답', '주요업무 쪽', quote],
           [[*row, *['']*(7-len(row))] for row in [['모든 부서가 할 일'+'(선생님 확인 전)'*(draft and settled(q)[0].startswith('초안')), q['물음'], '', q.get('이유', ''), settled(q)[1]] for q in every] + [['답해 주세요', q['물음'], q.get('추천', ''), q.get('이유', ''), '', q.get('쪽') or '', q.get('원문') or ''] for q in ask] +
-          [['한글 파일의 메모', f"{names.get(r.get('사업', ''), '')}: \"{r.get('단글') or r.get('지금', '')}\" {r['바꿀']}".strip(': '), '', r.get('왜', ''), '', r.get('쪽') or '', r.get('원문', '')] for r in memos] +
+          [['한글 파일의 메모' if reaches(r, dept) else f"{'앞장이나 부록' if r.get('부서') == '공통' else str(r.get('부서'))+' 파일'}의 메모", f"{names.get(r.get('사업', ''), '')}: \"{r.get('단글') or r.get('지금', '')}\" {r['바꿀']}".strip(': '), '', r.get('왜', ''), '', r.get('쪽') or '', r.get('원문', '')] for r in memos] +
           [['옮겨 온 사업', f"{names.get(x['번호'] or x['이름'], x['이름'])}: 우리 부서가 맡을 수 있는지 답해 주세요. 맡게 되면 제목의 담당 이름을 고쳐 주세요.{' 사업 번호는 그대로 둡니다.' if '-' in x['번호'] else ''}", '', x.get('이유', ''), '']
            for x in came] +
           [['다른 부서 계획에 우리 부서가 적힘', f"{r.get('부서', '')} {r.get('사업', '')}: {r['바꿀']}", '', r.get('왜', ''), ''] for r in other] +
@@ -278,7 +284,7 @@ def report(folder, dept, record, hidden=()):
         sheet(wb, '받은 자료로 채운 표', ['표', '자료', '한 일', '남은 것'], [[r.get(k, '') for k in ('표', '자료', '한 일', '남은 것')] for r in record['채운표']], (44, 36, 36, 60))
     veil(wb, hidden)
     wb.save(folder/'바뀐 내용.xlsx')
-    return dict(done=len(rows), far=far, came=[x['이름'] for x in came], gone=[f"{x['이름']}→{x['새부서']}" for x in gone], parted=[x['이름']+f'→{into(x)}'*bool(into(x)) for x in parted], ask=len(ask)+len(memos)+len(came)+len(other)+len(strays), tips=len(tips),
+    return dict(done=len(rows), far=far, hung=sum(bool(r.get('_제목만')) and r['작업'] == '베끼기' for r in done), came=[x['이름'] for x in came], gone=[f"{x['이름']}→{x['새부서']}" for x in gone], parted=[x['이름']+f'→{into(x)}'*bool(into(x)) for x in parted], ask=len(ask)+len(memos)+len(came)+len(other)+len(strays), tips=len(tips),
                 brought=[names[x['번호'] or x['이름']] for x in ours if x.get('들여옴')], every=[f"{' '.join(str(q['물음']).split())} → {settled(q)[1]}" for q in every if not str(q['답']).startswith('나중에')],
                 new=[names.get(r['사업'], r['사업']) for r in done if r['작업'] == '새 사업' and home.get(r['사업'], dept) == dept]+[names[x['번호'] or x['이름']] for x in ours if x.get('들여옴')])
 
@@ -319,7 +325,7 @@ def left_over(book, rest):
     for sec, lo, hi in rest:
         path = {}          # {제목의 단계: 제목}
         for p in book.tops(sec)[lo:hi]:
-            said, tables = ' '.join(text(p).split()), outer_tables(p)
+            said, tables = ' '.join(' '.join(part.text for part in passages(p)).split()), outer_tables(p)          # 칸을 붙여 읽으면 제목 옆의 담당 이름을 알아보지 못해 가리지 못한다
             big, title = [t for t in tables if len(t.findall(P+'tr')) > 2], None
             if not big and 1 < len(said) <= 60 and not re.search(r'[다요]\.?$', said):
                 title = m.lastindex if (m := HEAD.match(said)) else 0 if tables or next(p.iter(P+'drawText'), None) is not None else None
@@ -327,7 +333,8 @@ def left_over(book, rest):
                     path = {**{k: v for k, v in path.items() if k < title}, title: said[:44]}
             pictures = 0 if big or title is not None else sum(1 for _ in p.iter(P+'pic'))          # 제목 옆의 그림은 꾸밈이다
             where, top = ' > '.join([*path.values()][-2:]), ' '.join(' '.join(cell_text(tc, ' ').split()) for t in big for tc in t.findall(P+'tr')[0].findall(P+'tc'))
-            if not (big or pictures) or RULE.search(where) or not LEFT.search(f'{where} {top[:80]}') or any(r.get('charPrIDRef') in marked for r in p.iter(P+'run')):
+            key = re.sub(r'(?<=(?<!\S)[가-힣]) (?=[가-힣](?!\S))', '', where)          # '업 무 분 장'처럼 벌려 적은 제목
+            if not (big or pictures) or RULE.search(key) or not LEFT.search(f'{key} {top[:80]}') or any(r.get('charPrIDRef') in marked for r in p.iter(P+'run')):
                 continue
             row = out.setdefault(where or top[:40], [0, 0, set()])
             row[0], row[1] = row[0]+len(big), row[1]+pictures
@@ -407,7 +414,7 @@ def main(argv=None):
             draft='\n아직 확인하지 않은 초안입니다. 바꾸자고 제안한 것이 모두 들어 있으니, 맞지 않는 것은 빼거나 고쳐 쓰세요.\n' if record.get('초안') else '',
             brought=f" 앞장에서 옮겨 실은 사업({', '.join(n['brought'])})은 글이 길면 제목만 칠했습니다." if n['brought'] else '',
             pages='' if record['_줄여씀'] else '(PDF 파일의 쪽)', retold=" '근거'는 「2027 서울교육 주요업무」를 줄여 쓴 글이니, 정확한 문장은 적힌 쪽에서 보세요." if record['_줄여씀'] else '',
-            parted=f", 합치거나 뺀 사업 {len(n['parted'])}개({', '.join(n['parted'])})" if n['parted'] else '',
+            parted=(f", 합치거나 뺀 사업 {len(n['parted'])}개({', '.join(n['parted'])})" if n['parted'] else '')+f", 새로 단 과제 제목 {n['hung']}곳"*bool(n['hung']),
             far=f"(이 가운데 {n['far']}건은 앞장이나 다른 부서 파일에서 바뀐 것)" if n['far'] else '',
             every=''.join(f'\n   모든 부서가 할 일: {w}' for w in n['every']), old=f'\n   원래부터 빨갛거나 파란 글씨도 {old}곳 있으니 헷갈리면 엑셀을 보세요.' if old else '', memo=memo,
             tips=f" 본문은 그대로 두었지만 쓸 만한 지원 {n['tips']}건을 '참고할 지원'에 적었습니다." if n['tips'] else '', years='' if a.dates_later else years,

@@ -46,7 +46,7 @@ from hwpx import (H, MASK, P, Book, Problem, address, blank, cell_text, cells_of
 from lines import Ruler, covers as fronts, spill, split_words
 from proof import HOURS, STAFF, TOPIC, timetable
 import review
-from split import DONE, EVERYONE, agreed
+from split import DONE, EVERYONE, agreed, done_word
 from standard import item_key, kinds_of, names_of, pages_of, policy
 
 VERDICTS = ['그대로', '고치기', '옮기기', '합치기', '새로 넣기', '없애기 검토']
@@ -268,6 +268,12 @@ def verify(table, book, pages, tasks):
     was, rows_in_order, marks = ruler.programs(book, [*table['사업'], *fronts(book, table.get('부서', []), table['사업'])]), review.code_order(book), review.uneven(book)
     try:
         _, failed, record = apply.apply(book, trial, True, ruler=ruler)
+        for r, t in zip(table.get('고침', []), trial.get('고침', []), strict=True):          # 넣어 보아야 아는 것. 엑셀에 적을 때 쓴다
+            if apply.approved(r, True):
+                r.pop('_제목만', None)
+                r.update({'_제목만': True} if t.get('_제목만') else {})
+                if t.get('_제목만') and not t.get('놓인사업') and not failed:
+                    early.append(f"{tag(r)}: 묶음 제목 아래에 사업이 없습니다. '뒤에'에는 이 제목을 달 사업의 제목 바로 앞 문단을 적으세요. 부서의 첫 사업이면 앞 부서의 끝이 아니라 그 부서 표지의 마지막 문단입니다.")
         over = spill(was, ruler.programs(book, [*record['사업'], *record['표지']])) if not failed else {}
         after = {x['번호'] or x['이름']: x['부서'] for x in record['사업'] if not all(blank(p) for s, lo, hi in spans(x['범위']) for p in book.tops(s)[lo:hi])}
         for r, why in failed:
@@ -277,7 +283,7 @@ def verify(table, book, pages, tasks):
         look += review.out_of_order(rows_in_order, review.code_order(book), origin)+review.renumbered(book, marks, origin, fixes)+review.unserial(serial, review.serials(book), origin)
     except Problem as e:
         stop.append(str(e).strip())
-    look += early+named+too_long(over)+too_much(table)+joints+loose_ends(table)+odd_sentences(table, book, origin)+unused_news(table, pages, tasks)+review.called_new([*((tag(r), r) for r in table.get('고침', [])), *((f'정할것 {n}', q) for n, q in numbered(table, '정할것'))], pages)+baseless(table)+addressed(table)+after_refusal(table)+against(table)+unwritten(table)+unread_cells(table)+proper_names(table, pages)+asked_and_written(table)+strayed(table, book, origin)+borrowed(table, book)+unproved(table)+thin(table)+misjudged(table, after)+group_codes(table, tasks, origin)+by_task(table, tasks)+after_change(table, book, gone, origin, record)+narrow_tables(table, book) if not stop else []
+    look += early+named+too_long(over)+too_much(table)+joints+loose_ends(table)+odd_sentences(table, book, origin)+unused_news(table, pages, tasks)+review.called_new([*((tag(r), r) for r in table.get('고침', [])), *((f'정할것 {n}', q) for n, q in numbered(table, '정할것'))], pages)+baseless(table)+addressed(table)+after_refusal(table)+against(table)+unwritten(table)+unread_cells(table)+proper_names(table, pages)+asked_and_written(table)+strayed(table, book, origin)+borrowed(table, book)+unproved(table)+thin(table)+misjudged(table, after)+group_codes(table, tasks, origin, record)+by_task(table, tasks)+after_change(table, book, gone, origin, record)+narrow_tables(table, book) if not stop else []
     if not stop:
         plan_hours = timetable(book, was_at)
         sure, maybe = review.vanished_duties(cut, fixes, book, plan_hours[0], origin)
@@ -674,15 +680,24 @@ def baseless(table):
         [f"갈래가 '학교'인데 어느 자료에서 정한 것인지 적지 않은 고침 {', '.join(home[:30])}."] if home else [])
 
 
-def group_codes(table, tasks, origin):
-    """다 고친 뒤의 묶음 제목이 새 주요업무의 과제인데, 그 아래 사업에 이은 과제와 다른 것."""
-    out, here = [], {'{}/{}'.format(*at): p for p, at in origin.items()}
+def group_codes(table, tasks, origin, record=None):
+    """다 고친 뒤의 묶음 제목이 새 주요업무의 과제인데, 그 아래 사업에 이은 과제와 다른 것. record는 고침을 넣어 본 기록이다."""
+    out, here, new, last = [], {'{}/{}'.format(*at): p for p, at in origin.items()}, {}, None          # new는 고침으로 단 묶음 제목 아래의 사업 -> 그 제목
+    record = record or {'고침': [], '사업': []}
+    hung = {r['놓인사업']: r['옮긴글'] for r in record['고침'] if r.get('_제목만') and r['작업'] == '베끼기' and r.get('놓인사업')}
+    for x in sorted(record['사업'], key=lambda x: spans(x['범위'])[0]):          # 같은 묶음에서 뒤따르는 사업도 그 제목 아래다
+        k, at = x['번호'] or x['이름'], (x['제목묶음'], x['부서'])
+        if k not in hung and not x['제목묶음'] and last and last[0][1] == x['부서']:          # 그 사이에 낀 새 사업은 지나친다
+            continue
+        last = (at, hung[k]) if k in hung else last if last and last[0] == at else None
+        new.update({k: last[1]} if last else {})
     for x in table['사업']:
         p = here.get(str(x.get('제목묶음')))
-        title = squeeze(text(p))[0] if p is not None and p.getparent() is not None else ''
-        code = next((c for c, name in tasks.items() if c.count('-') == 2 and squeeze(name)[0] in title and re.search(rf'(?<![\d-]){c}(?![\d-])', text(p))), '') if title else ''
+        said = new.get(x['번호'] or x['이름']) or (text(p) if p is not None and p.getparent() is not None else '')
+        title = squeeze(said)[0]
+        code = next((c for c, name in tasks.items() if c.count('-') == 2 and squeeze(name)[0] in title and re.search(rf'(?<![\d-]){c}(?![\d-])', said)), '') if title else ''
         if code and x.get('과제') and code not in x['과제']:
-            out.append(f"{x['번호']} {x['이름'][:24]}: 묶음 제목은 {code} {tasks[code]}인데 이은 과제는 {', '.join(x['과제'])}입니다. 과제를 다시 보거나, 번호 체계를 어떻게 할지 정할것에 넣으세요.")
+            out.append(f"{x['번호']} {x['이름'][:24]}: 묶음 제목은 {code} {tasks[code]}인데 이은 과제는 {', '.join(x['과제'])}입니다. 과제를 다시 보거나, 이 사업부터 과제가 다른 것이면 그 과제의 묶음 제목을 '베끼기'로 앞에 하나 더 다세요. 여러 곳이면 번호 체계를 어떻게 할지 정할것에 넣으세요.")
     return out
 
 
@@ -1082,7 +1097,7 @@ def workbook(table, path, tasks, after=None, hidden=(), filled=()):
     tips, fixes = [t for t in fixes if t[1].get('작업') == '참고'], [t for t in fixes if t[1].get('작업') != '참고']
     # 앞쪽 총괄표의 고침과 날짜만 바뀐 고침은 수가 많아 따로 둔다. 섞으면 정작 볼 문장이 묻힌다.
     side = [t for t in fixes if t[1].get('사업') not in home or t[1].get('따라') or CODES in (t[1].get('판정파일') or '').split('/') or only_dates(t[1])]
-    if kept := [t for t in fixes if t[1].get('작업') == '베끼기']:          # 앞장에만 있던 특색사업을 부서 계획에도 싣는 것. 사업 목록에 없어 다른 시트에서는 보이지 않는다
+    if kept := [t for t in fixes if t[1].get('작업') == '베끼기' and not t[1].get('_제목만')]:          # 앞장에만 있던 특색사업을 부서 계획에도 싣는 것. 사업 목록에 없어 다른 시트에서는 보이지 않는다
         sheet(wb, KEPT, ['순번', '실을 글', '맡을 부서', '어디로', '왜', '확인'],
               [[i, copied(r), apply.owner_of(r, table, moving), r.get('_어디', ''), r.get('왜', ''), r.get('확인', '')] for i, r in kept], (6, 50, 16, 44, 60, 10))
     main = [t for t in fixes if t not in side]
@@ -1091,7 +1106,7 @@ def workbook(table, path, tasks, after=None, hidden=(), filled=()):
     for title, rows in (('3 고칠 문장', [t for t in main if t not in plain]), *([(PLAIN, plain)] if plain else []), ('5 앞쪽 표와 날짜', side)):
         sheet(wb, title, ['순번', '중요', '갈래', '부서', '사업', '어디', '작업', '지금', '바꿀 글', '왜', 'PDF 쪽', '근거', '확인', '위치'],
               [[i, r.get('중요', ''), r.get('갈래', ''), apply.owner_of(r, table, moving),
-                f"{r.get('사업', '')} {home.get(r.get('사업', ''), {}).get('이름', '')}".strip(), r.get('_어디', ''), DONE.get(r.get('작업'), ''), r.get('지금', ''),
+                f"{r.get('사업', '')} {home.get(r.get('사업', ''), {}).get('이름', '')}".strip(), r.get('_어디', ''), done_word(r), r.get('지금', ''),
                 words(r), r.get('왜', ''), r.get('쪽') or '', r.get('원문', ''), r.get('확인', ''), spot_of(r)] for i, r in rows],
               (6, 7, 7, 13, 24, 26, 12, 44, 44, 36, 8, 36, 10, 0))
     sheet(wb, '4 사업 전체', ['번호', '사업', '지금 부서', '새 부서', '실제 담당', '서울교육 과제', '판정', '이유', '학교 의견', '처음 부서'],
@@ -1106,7 +1121,7 @@ def workbook(table, path, tasks, after=None, hidden=(), filled=()):
     if tasks:       # 주요업무에서 빠뜨린 과제가 없는지 선생님이 거꾸로 볼 수 있게 한다
         sheet(wb, '6 서울교육 과제별', ['번호', '과제', '이은 사업'], [
             [c, name, '\n'.join([*(f"{x['번호']} {x['이름']} ({goal(x)}, {x.get('판정', '')})".strip() for x in table['사업'] if c in x.get('과제', [])),
-                                 *(f"{one_line(r['지금'])[:60]} ({apply.owner_of(r, table, moving)}, 앞장에서 실음)" for _, r in fixes if r.get('작업') == '베끼기' and '#' not in str(r.get('위치')) and r.get('확인') != '제외'
+                                 *(f"{one_line(r['지금'])[:60]} ({apply.owner_of(r, table, moving)}, 앞장에서 실음)" for _, r in fixes if r.get('작업') == '베끼기' and not r.get('_제목만') and '#' not in str(r.get('위치')) and r.get('확인') != '제외'
                                    and re.search(rf'(?<![\d-]){re.escape(c)}(?![\d-])', str(r.get('지금') or '')[:80]) and any(w in squeeze(name)[0] for w in cores(str(r['지금'])[:80])))])]
             for c, name in tasks.items() if c.count('-') == 2], (10, 50, 90))
     if filled:          # 받은 시수 편제와 학교평가로 채운 앞장의 표. 고침 목록에는 없어 따로 알린다
@@ -1233,7 +1248,7 @@ def row_of(table, v):
     def there(x):       # 같은 물음인가. 같은 자리의 같은 글을 고치는 고침인가
         if key == '정할것':
             return equal(x['물음'], v['물음'])
-        return (DONE.get(x.get('작업'), '') == v['작업'] and v.get('위치') in (None, spot_of(x), x.get('고치기전', {}).get('위치'))
+        return (v['작업'] in (done_word(x), DONE.get(x.get('작업'), '')) and v.get('위치') in (None, spot_of(x), x.get('고치기전', {}).get('위치'))
                 and (equal(x.get('지금'), v['지금']) or not x.get('지금') and x['작업'] in FILLED))
 
     near = [(str(k), x) for k, x in numbered(table, key) if there(x)]
@@ -1601,7 +1616,7 @@ def replace(table, parts):
                     continue
                 was = old[key].get(same, {})
                 wrote, r['적은것'] = was.get('적은것', {}), {k: r[k] for k in ('지금', '답', '확인') if r.get(k)}           # 판정 파일이 적은 값. 비워서 다시 합치면 거둔 것이다
-                carried = [k for k in ('순번', '확인', '지금', '답', '결정', '적은파일', '지우신것', '_어디') if was.get(k) and (k == '확인' or not r.get(k)) and not (not r.get(k) and wrote.get(k) == was[k] and k != '확인')]
+                carried = [k for k in ('순번', '확인', '지금', '답', '결정', '적은파일', '지우신것', '_어디', '_제목만') if was.get(k) and (k == '확인' or not r.get(k)) and not (not r.get(k) and wrote.get(k) == was[k] and k != '확인')]
                 if r.get('확인') and r['확인'] == wrote.get('확인') and not was.get('확인') and was.get('지우신것', {}).get('확인'):          # 판정 파일은 그대로인데 선생님이 엑셀에서 지우신 것이다
                     told.append(f"{key} {was['순번']}: 선생님이 확인 '{r['확인']}'을(를) 지우셨으므로 판정 파일에 남은 것을 따르지 않고 비워 두었습니다.")
                     r['확인'] = ''

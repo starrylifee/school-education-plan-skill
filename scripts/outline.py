@@ -6,6 +6,7 @@
   python outline.py 계획서.hwpx --show 3/2465-3/2490    그 범위의 글과 표를 읽는다. 0/2060-2/2처럼 구역을 넘어도 된다
   python outline.py 계획서.hwpx --show 3/2470#0         표의 칸마다 주소를 붙여 보여 준다
   python outline.py 계획서.hwpx --find "업무분장"         글이 있는 주소를 찾는다
+  python outline.py 계획서.hwpx --pictures 그림          예산안, 업무분장표처럼 그림으로 붙인 것을 파일로 꺼낸다. 글로 찾으면 없는 것처럼 보인다
   python outline.py 계획서.hwpx --range 2/87-2/2950 --map 부서=1 사업=4 --out 사업표.json
                                                       부서와 사업의 범위를 담은 사업표 뼈대를 만든다
   python outline.py 계획서.hwpx --table 사업표.json --read 읽기   부서별 본문을 2만 자씩 글 파일로 쪼갠다
@@ -30,13 +31,14 @@
 import argparse
 from collections import Counter, defaultdict
 from difflib import SequenceMatcher
+from io import BytesIO
 from itertools import combinations
 from pathlib import Path
 import re
 
 import duties
-from hwpx import (DOTS, H, NOTE_PAGE, P, Book, Problem, address, between, cell_text, cells_of, cli, joined, load_json, load_table, load_workbook, new_path,
-                  outer_tables, own_text, passages, readable, resolve, save_json, skipped, spans, spots, squeeze, stamp, starts_word, stretch,
+from hwpx import (DOTS, H, HPF, NOTE_PAGE, P, Book, Problem, address, between, cell_text, cells_of, cli, joined, load_json, load_table, load_workbook, masked, new_path,
+                  outer_tables, own_text, parse, passages, people, readable, resolve, save_json, skipped, spans, spots, squeeze, stamp, starts_word, stretch,
                   text, where_is, plain_code)
 from lines import rooms
 import review
@@ -855,6 +857,58 @@ def untouched(path):
     return isinstance(t, dict) and t.get('_지문') == drawn(t) and not t.get('고침') and not t.get('정할것') and not any(c.get('결정') for c in t.get('살필것') or []) and not any(x.get(k) for x in t.get('사업') or [] for k in ('판정', '새부서', '확인', '판정파일'))
 
 
+def figures(book):
+    """표나 글을 큰 그림으로 붙인 자리. [(구역, 차례, 그림들, 그 제목)]. 쪽 전체에 깐 바탕, 작은 꾸밈, 설명하는 글에 딸린 그림은 뺀다."""
+    out, names = [], people(book)
+    for sec in sorted(book.sections):
+        lead, page = '', next(book.sections[sec].iter(P+'pagePr'), None)
+        sides = (59528, 0) if page is None else (int(page.get('width')), int(page.get('height')))
+        most = (max(sides) if page is not None and page.get('landscape') == 'NARROWLY' else sides[0])-500          # 가로 쪽은 너비와 높이가 바뀌어 적혀 있을 수 있다
+
+        def large(pic, most=most):
+            size = next((z for k in ('curSz', 'sz', 'orgSz') if (z := pic.find(P+k)) is not None and int(z.get('width') or 0)), None)          # 묶은 개체 안의 그림에는 sz가 없다
+            return size is not None and 28000 < int(size.get('width')) < most and int(size.get('height') or 0) > 14000
+
+        for i, p in enumerate(book.tops(sec)):
+            said, some = ' '.join(' '.join(part.text for part in passages(p)).split()), [pic for pic in p.iter(P+'pic') if large(pic)]
+            title = 2 < len(said) <= 60 and bool(re.search('[가-힣]', said)) and not (some and re.search(r'[다요]\.?$', said))
+            lead = masked(said, names)[:40] if title else lead
+            if some and (title or len(said) <= 10):          # 제목이나 그림 설명이 그림과 한 문단에 있기도 하다
+                out.append((sec, i, some, lead))
+    return out
+
+
+def told_figures(book):
+    return ', '.join(f"[{sec}/{i}] '{lead}'"+f' {len(some)}장'*(len(some) > 1) for sec, i, some, lead in figures(book))
+
+
+def save_figures(book, folder):
+    """figures의 그림을 폴더에 담는다. AI가 읽지 못하는 꼴(BMP, TIF)은 PNG로 바꾼다."""
+    files, found = {n.get('id'): n.get('href') for n in parse(book.data[HPF]).iter('{*}item')}, figures(book)
+    if not found:
+        print('큰 그림으로 붙인 곳이 없습니다.')
+        return
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    for sec, i, some, lead in found:
+        for n, pic in enumerate(some, 1):
+            href = files.get(next((x.get('binaryItemIDRef') for x in pic.iter('{*}img')), None))
+            data = book.data.get(href) or book.data.get(f'Contents/{href}')
+            if data is None:
+                print(f"[{sec}/{i}] '{lead}': 그림이 파일에 들어 있지 않아 담지 못했습니다. 한글에서 열어 보거나 원본 그림을 받으세요.")
+                continue
+            name, end = f'{sec}-{i}'+f'-{n}'*(len(some) > 1), Path(href).suffix.lower()
+            if end not in ('.png', '.jpg', '.jpeg', '.gif'):
+                from PIL import Image
+                try:
+                    Image.open(BytesIO(data)).convert('RGB').save(made := BytesIO(), 'PNG')
+                    data, end = made.getvalue(), '.png'
+                except (OSError, ValueError, TypeError, Image.DecompressionBombError):
+                    print(f'{name}{end}: 바꿀 수 없는 그림이라 그대로 담았습니다. 한글에서 여세요.')
+            path = new_path(Path(folder)/f'{name}{end}')
+            path.write_bytes(data)
+            print(f"{path}  '{lead}'")
+
+
 def show_at(book, item):
     """그 주소의 글과 표를 보여 준다."""
     some = re.fullmatch(r'(\d+/\d+#[\d.]+):(\d+)\s*-\s*(?:\1:)?(\d+)', item)          # 표의 몇째 줄부터 몇째 줄까지
@@ -888,6 +942,7 @@ def main(argv=None):
     ap.add_argument('--read')
     ap.add_argument('--overlap', nargs='?', const='-')
     ap.add_argument('--tables', type=int)
+    ap.add_argument('--pictures', metavar='폴더')
     a = ap.parse_args(argv)
     if policy(a.book):
         a.book = policy(a.book)
@@ -897,6 +952,8 @@ def main(argv=None):
     book = Book(a.book)
     if a.read:
         return read_book(book, a)
+    if a.pictures:
+        return save_figures(book, a.pictures)
     if a.against:
         return against(book, a.against)
     if a.overlap:
@@ -976,6 +1033,8 @@ def main(argv=None):
             if rows:
                 print(f'── {title} {len(rows)}개')
                 print('\n'.join('  '+r for r in rows[:40]))
+        if said := told_figures(book):
+            print(f"큰 그림으로 붙인 곳: {said}. 글로 찾으면 없는 것처럼 보입니다. '--pictures 그림'으로 한 번 꺼내 읽으세요. 예산안과 업무분장표는 사업과 견주고, 교육청 방향은 지난 것인지 봅니다. 꾸밈이면 지나칩니다.")
         if similar:
             print(f'번호 꼴은 같은데 생김새가 다른 제목 {len(similar)}개. 숨은 사업이나 묶음 제목이면 사업=5,3/554처럼 주소로 더하세요.')
             print('\n'.join(f'  {s}/{i}  {t}' for s, i, t in similar[:30]))

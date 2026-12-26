@@ -5,7 +5,7 @@
   3/25-3/40     25번부터 40번 문단까지(끝 포함). 구역을 넘으면 1/787-1/967,2/0-2/8 처럼 쉼표로 잇는다
   3/25#0:1,2    25번 문단의 첫 표, 1행 2열. 3/25#0:1 은 그 행 전체. 표 안의 표는 #0.1 처럼 적는다
 """
-from collections import Counter
+from collections import Counter, defaultdict
 import copy
 from difflib import SequenceMatcher
 import errno
@@ -364,12 +364,20 @@ def where_is(sec, i, top, para):
 
 
 # ── 글자 모양 ───────────────────────────────────────────
+def colourless(c):
+    """번호와 글자색을 뺀 글자 모양"""
+    c = copy.deepcopy(c)
+    c.attrib.pop('id', None)
+    c.attrib.pop('textColor', None)
+    return ser(c)
+
+
 class Colors:
     """원래 글자 모양을 두고 색만 다른 사본을 목록 맨 끝에 붙인다. 한글은 번호를 목록 순서로 읽는다."""
 
     def __init__(self, head, color=MARKS['빨간']):
         self.props = head.find('.//'+H+'charProperties')
-        self.color, self.ids = color, {}
+        self.color, self.ids, self.thin, self.inks = color, {}, {}, defaultdict(set)
 
     def marked(self, cid):
         if cid not in self.ids:
@@ -381,16 +389,45 @@ class Colors:
             self.props.set('itemCnt', str(len(self.props)))
         return self.ids[cid]
 
+    def narrowed(self, cid, rate, small=1):
+        """너비를 rate배로 좁히고 크기를 small배로 줄인 글자 모양. 줄일 너비의 반은 자간에서, 나머지는 장평에서 뺀다. 칠한 글이면 칠하지 않은 사본도 목록에 둔다. 그래야 unmark가 원래 색을 안다."""
+        if (plain := next((was for was, now in self.ids.items() if now == cid), None)) is not None:
+            return self.marked(self.narrowed(plain, rate, small))
+        look = self.props[int(cid)]
+        if look.get('textColor') in MARKS.values():          # 전에 칠해 둔 파일이다. 색만 다른 모양이 하나면 그것이 칠하기 전 모양이다
+            like = colourless(look)
+            plains = {c.get('textColor', '#000000'): str(i) for i, c in enumerate(self.props) if c.get('textColor') not in MARKS.values() and colourless(c) == like}
+            if len(plains) == 1:
+                self.ids.setdefault(*plains.values(), cid)
+                return self.marked(self.narrowed(*plains.values(), rate, small))
+            if plains:          # 처음 색을 모르면 좁히지 않는다. 좁힌 모양에는 짝이 없어 unmark가 검정으로 되돌린다
+                return cid
+        if (cid, rate, small) not in self.thin:
+            item = copy.deepcopy(look)
+            ratio, gap = (item.find(H+name) for name in ('ratio', 'spacing'))
+            apart = int(gap.get('hangul'))
+            closer = min(apart, max(-12, round(apart-50*(1-rate))))
+            for k, v in ratio.items():          # 자간은 장평을 매긴 너비에 곱해진다
+                ratio.set(k, str(max(50, int(int(v)*min(1, rate*(100+apart)/(100+closer))))))
+            for k, v in gap.items():
+                gap.set(k, str(max(-50, int(v)+closer-apart)))
+            item.set('height', str(int(int(item.get('height', '1000'))*small)))
+            for c in self.props if not self.inks else ():
+                self.inks[colourless(c)].add(c.get('textColor', '#000000'))
+            ink = item.get('textColor', '#000000')
+            while self.inks[colourless(item)]-{ink, *MARKS.values()}:          # 색만 다른 모양이 이미 있으면 unmark가 어느 색이었는지 모른다. 쓰지 않는 글자(사용자 정의 문자)의 자간을 달리해 가른다
+                gap.set('user', str(int(gap.get('user') or 0)-1))
+            self.inks[colourless(item)].add(ink)
+            self.thin[cid, rate, small] = str(len(self.props))
+            item.set('id', self.thin[cid, rate, small])
+            self.props.append(item)
+            self.props.set('itemCnt', str(len(self.props)))
+        return self.thin[cid, rate, small]
+
 
 def unmark(book):
     """이 도구가 칠한 색을 원래 색으로 되돌린다. 색만 다른 글자 모양이 하나면 그 색이다. 여럿이면 같은 문단의 가까운 글을 따르고,
     문단의 글이 모두 바뀌었으면 바탕이 같은 칸(칸 밖이면 본문)에서 같은 글자 모양에 가장 많이 쓴 색으로 한다. 알 수 없으면 검정이다."""
-    def key(c):
-        c = copy.deepcopy(c)
-        c.attrib.pop('id', None)
-        c.attrib.pop('textColor', None)
-        return ser(c)
-
     def written():      # 문단마다 (놓인 칸의 바탕, 글이 있는 조각과 그 글자 모양)
         for root in book.sections.values():
             for p in root.iter(P+'p'):
@@ -398,7 +435,7 @@ def unmark(book):
                        [(r, r.get('charPrIDRef', '0')) for r in p.findall(P+'run') if any(''.join(t.itertext()).strip() for t in r.findall(P+'t'))])
 
     props, black, twins, made = book.head.find('.//'+H+'charProperties'), '#000000', {}, {}
-    ink, kind = {c.get('id'): c.get('textColor', black) for c in props}, {c.get('id'): key(c) for c in props}
+    ink, kind = {c.get('id'): c.get('textColor', black) for c in props}, {c.get('id'): colourless(c) for c in props}
     for i, colour in ink.items():
         twins.setdefault(kind[i], set()).add(colour)
     marked = {i: twins[kind[i]]-set(MARKS.values()) for i, colour in ink.items() if colour in MARKS.values()}       # 칠한 글자 모양 -> 원래 색일 수 있는 색들
@@ -794,6 +831,31 @@ def words(s):
     return re.findall(r'\s+|\S+', s)
 
 
+LABEL = re.compile(r'\s*(?:\S*\d[.)\]>]?|[(\[<]?[가-하A-Za-z][.)\]>]|[Ⅰ-Ⅻ①-⑳][.)\]>]?|[^\s:：]+\s?[:：])\s*')          # '1-1-1', '가.', 'Ⅴ-1', '특색1', '사업명:'
+
+
+def respace(p, more):
+    """'이름        부서'처럼 빈칸으로 벌려 적은 글의 가장 긴 빈칸을 more개 늘린다. 음수면 줄이되 두 개는 남긴다. '1-1-1    이름'처럼 번호나 머리말 뒤에 띄운 것은 건드리지 않는다."""
+    gaps = [(part, m) for part in passages(p) for m in re.finditer(r'(?<=\S)\s{3,}(?=\S)', part.text) if not LABEL.fullmatch(part.text[:m.start()])]
+    if not gaps or not more:
+        return
+    part, gap = max(gaps, key=lambda g: len(g[1][0]))
+    more, at = max(2, len(gap[0])+more)-len(gap[0]), gap.start()
+    for node, attr in part.slots:          # 빈칸에는 색을 입힐 것이 없으니 글자를 바로 더하고 뺀다
+        s = getattr(node, attr)
+        if at < len(s):
+            here = len(s[at:])-len(s[at:].lstrip())
+            put = max(0, here+more)
+            setattr(node, attr, s[:at]+' '*put+s[at+here:])
+            more -= put-here
+            if not more or at+here < len(s):
+                break
+            at = 0          # 빈칸이 다음 조각으로 이어진다
+        else:
+            at -= len(s)
+    drop_lines(p)
+
+
 def rewrite(part, a, b, new, colors):
     """part의 [a, b)를 new로 바꾼다. 바뀐 낱말만 색을 입히고 나머지 글자 모양은 지킨다."""
     old = part.text[a:b]
@@ -1044,9 +1106,9 @@ class Memos:
         body = ET.SubElement(f, P+'subList', id='', textDirection='HORIZONTAL', lineWrap='BREAK', vertAlign='TOP',
                              linkListIDRef='0', linkListNextIDRef='0', textWidth='0', textHeight='0',
                              hasTextRef='0', hasNumRef='0')
-        q = ET.SubElement(body, P+'p', id='0', paraPrIDRef='0', styleIDRef='0', pageBreak='0', columnBreak='0',
-                          merged='0')
-        ET.SubElement(ET.SubElement(q, P+'run', charPrIDRef='0'), P+'t').text = note
+        for line in str(note).strip().splitlines() or ['']:          # 한 문단에 줄바꿈 글자를 그대로 넣으면 한글에서 줄이 나뉘지 않는다
+            q = ET.SubElement(body, P+'p', id='0', paraPrIDRef='0', styleIDRef='0', pageBreak='0', columnBreak='0', merged='0')
+            ET.SubElement(ET.SubElement(q, P+'run', charPrIDRef='0'), P+'t').text = line
         self._put(part, b, right)
         self._put(part, a, left)
 
